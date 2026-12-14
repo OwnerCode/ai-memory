@@ -1,6 +1,6 @@
 # Fork customizations
 
-This fork (`NetoMouraJs/ai-memory`) tracks `akitaonrails/ai-memory` and adds
+This fork (`OwnerCode/ai-memory`) tracks `akitaonrails/ai-memory` and adds
 the customizations below. Upstream's `CHANGELOG.md` stays untouched so every
 upstream merge applies cleanly; fork changes are listed here instead.
 
@@ -53,7 +53,7 @@ migration is added, so upstream migrations keep applying in order.
 ### `custom/capabilities-build`
 
 `ai-memory capabilities` also reports `"build": "ownercode"` and
-`"repository": "https://github.com/NetoMouraJs/ai-memory"`, so a launcher can
+`"repository": "https://github.com/OwnerCode/ai-memory"`, so a launcher can
 tell this build from upstream's without inferring it from the worker fields.
 
 ### `custom/service-control`
@@ -166,6 +166,18 @@ pair next to OpenCode 2's `ai.opencode/sessionID`:
 Rows 4l2 and 6b of `docs/security-boundaries.md` list the adversarial tests.
 Candidate for upstream. **On every upstream merge:** re-check
 `attach_native_session` and the bridge's `call_tool`.
+
+## Fork releases
+
+Upstream keeps `vX.Y.Z` (and `Cargo.toml` / `--version` stay on that number so
+merges stay clean). This fork publishes its own tags in parallel:
+
+| Fork tag | Upstream base | Notes |
+|---|---|---|
+| `oc-v1.0.0` | `v3.7.4` + Unreleased sync + `custom/codex-mcp-session` | First OwnerCode release line. `upgrade` still uses `download/v3.7.4/` + `--force` until the ownercode profile learns `oc-v…`. |
+
+Do not retag upstream `vX.Y.Z` on fork `main`. GitHub `origin` is
+`OwnerCode/ai-memory` (transferred from `NetoMouraJs/ai-memory`).
 
 ## Upstream sync log
 

@@ -10,7 +10,7 @@ use crate::commands::hook::InjectLevel;
 /// number.
 const BUILD: &str = "ownercode";
 /// Where this build's source lives.
-const REPOSITORY: &str = "https://github.com/NetoMouraJs/ai-memory";
+const REPOSITORY: &str = "https://github.com/OwnerCode/ai-memory";
 
 /// The report, as one JSON object.
 #[must_use]
@@ -69,7 +69,7 @@ mod tests {
             report(),
             serde_json::json!({
                 "build": "ownercode",
-                "repository": "https://github.com/NetoMouraJs/ai-memory",
+                "repository": "https://github.com/OwnerCode/ai-memory",
                 "hook_inject_env": ["all", "no-handoff", "none"],
                 "session_role_env": ["automation", "builder", "reviewer", "qa"],
                 "session_label_env": true,
