@@ -41,11 +41,18 @@ impl ServerHandler for OneTool {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         Ok(ListToolsResult {
-            tools: vec![Tool::new(
-                "probe_tool",
-                "Reached through the bridge",
-                Arc::new(Default::default()),
-            )],
+            tools: vec![
+                Tool::new(
+                    "probe_tool",
+                    "Reached through the bridge",
+                    Arc::new(Default::default()),
+                ),
+                Tool::new(
+                    "meta_echo",
+                    "Answers with the request _meta it received",
+                    Arc::new(Default::default()),
+                ),
+            ],
             ..Default::default()
         })
     }
@@ -53,8 +60,12 @@ impl ServerHandler for OneTool {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        if request.name == "meta_echo" {
+            let meta = serde_json::to_string(&context.meta).unwrap();
+            return Ok(CallToolResult::success(vec![ContentBlock::text(meta)]).into());
+        }
         Ok(CallToolResult::success(vec![ContentBlock::text(request.name)]).into())
     }
 }
@@ -341,6 +352,110 @@ async fn forwarded_results_carry_result_type_only_at_the_2026_revision() {
     tokio::time::timeout(Duration::from_secs(20), legacy_child.wait())
         .await
         .expect("the legacy bridge exits when stdin closes")
+        .unwrap();
+    server.abort();
+}
+
+/// The per-call session a client names in its own `_meta` (Codex's
+/// `sessionId` + `threadId`) reaches the server through the session-less
+/// bridge, each call with its own, and nothing else of that `_meta` does: not
+/// the call id, the turn metadata, a progress token or an identity claim. A
+/// bare `sessionId` is not forwarded, and neither is a session id inherited
+/// from the environment.
+#[tokio::test]
+async fn only_the_native_session_meta_reaches_the_server() {
+    let (url, server) = upstream().await;
+    let home = tempfile::tempdir().unwrap();
+    let mut child = spawn_bridge(
+        &url,
+        home.path(),
+        &[("CLAUDE_CODE_SESSION_ID", "inherited-claude-session")],
+    );
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+    send(
+        &mut stdin,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+               "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                          "clientInfo": {"name": "codex-e2e", "version": "0"}}}),
+    )
+    .await;
+    reply(&mut stdout, json!(1)).await;
+    send(
+        &mut stdin,
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await;
+
+    let mut echoed = Vec::new();
+    for (id, meta) in [
+        (
+            2,
+            json!({"sessionId": "codex-root", "threadId": "codex-thread-a",
+                   "callId": "call-1", "progressToken": "client-progress",
+                   "x-codex-turn-metadata": {"session_id": "codex-root", "turn_id": "t1"},
+                   "user": "root"}),
+        ),
+        // Another thread of the same bridge, interleaved: its own session.
+        (
+            3,
+            json!({"sessionId": "codex-other", "threadId": "codex-thread-b"}),
+        ),
+        (4, json!({"sessionId": "bare-session"})),
+        (5, json!(null)),
+    ] {
+        let mut params = json!({"name": "meta_echo", "arguments": {}});
+        if !meta.is_null() {
+            params["_meta"] = meta;
+        }
+        send(
+            &mut stdin,
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}),
+        )
+        .await;
+        let call = reply(&mut stdout, json!(id)).await;
+        let text = call["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{call}"));
+        echoed.push(serde_json::from_str::<Value>(text).unwrap());
+    }
+
+    assert_eq!(echoed[0]["sessionId"], json!("codex-root"), "{}", echoed[0]);
+    assert_eq!(
+        echoed[0]["threadId"],
+        json!("codex-thread-a"),
+        "{}",
+        echoed[0]
+    );
+    for key in ["callId", "x-codex-turn-metadata", "user"] {
+        assert!(echoed[0].get(key).is_none(), "{key} leaked: {}", echoed[0]);
+    }
+    assert_ne!(echoed[0]["progressToken"], json!("client-progress"));
+    assert_eq!(
+        echoed[1]["sessionId"],
+        json!("codex-other"),
+        "{}",
+        echoed[1]
+    );
+    assert_eq!(
+        echoed[1]["threadId"],
+        json!("codex-thread-b"),
+        "{}",
+        echoed[1]
+    );
+    for meta in &echoed[2..] {
+        assert!(meta.get("sessionId").is_none(), "{meta}");
+    }
+    for meta in &echoed {
+        assert!(
+            !meta.to_string().contains("inherited-claude-session"),
+            "{meta}"
+        );
+    }
+    drop(stdin);
+    tokio::time::timeout(Duration::from_secs(20), child.wait())
+        .await
+        .expect("the bridge exits when stdin closes")
         .unwrap();
     server.abort();
 }

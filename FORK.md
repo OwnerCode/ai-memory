@@ -148,6 +148,25 @@ upstream behaviour everywhere.
 `install_hooks.rs` and `setup.rs`) fail when the upstream shapes they rely on
 move.
 
+### `custom/codex-mcp-session`
+
+Codex (0.177+) names its session on every `tools/call`: `_meta` carries
+`sessionId` (the root thread, the `session_id` its hooks report) together with
+`threadId`. The module `crates/ai-memory-mcp/src/native_session.rs` reads that
+pair next to OpenCode 2's `ai.opencode/sessionID`:
+
+- **Server.** `attach_native_session` uses it as the routing-only native
+  session, so `session_id: "current"` and the per-session active-project
+  pointer work for Codex. A bare `sessionId` without `threadId` is ignored.
+- **Bridge.** rmcp moves a received `_meta` out of the request, so the bridge
+  dropped it. `call_tool` now forwards only the native-session keys
+  (`native_session::forwardable`), in either mode; the session-aware header
+  still outranks them. No new flag: the Codex entry keeps `--no-session-id`.
+
+Rows 4l2 and 6b of `docs/security-boundaries.md` list the adversarial tests.
+Candidate for upstream. **On every upstream merge:** re-check
+`attach_native_session` and the bridge's `call_tool`.
+
 ## Upstream sync log
 
 - **2026-12-11** — `sync/upstream-unreleased` merged `upstream/main`
