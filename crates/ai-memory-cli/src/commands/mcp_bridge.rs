@@ -21,6 +21,12 @@
 //!   that session's id, and forwarding it would steer this client's unscoped
 //!   calls through another session's active-project pointer.
 //!
+//!   Either mode forwards the per-call session a client names in its own
+//!   request `_meta` (OpenCode 2, Codex; `ai_memory_mcp::native_session`),
+//!   and only those keys of it: the id comes with each call, so it is never
+//!   inherited from the environment, and several threads sharing one bridge
+//!   each keep their own session. The session-aware header outranks it.
+//!
 //!   A static client can still omit the scope, and then lands wherever the
 //!   server's fallback points (#1979). So when its launch directory resolves
 //!   to a project the way the thin CLI resolves one (the nearest
@@ -218,9 +224,14 @@ impl ServerHandler for SessionAwareBridge {
 
     async fn call_tool(
         &self,
-        request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        mut request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        // rmcp moved the client's `_meta` into `context`; hand the server back
+        // the native session it names (OpenCode 2, Codex), and only that.
+        if let Some(meta) = ai_memory_mcp::native_session::forwardable(&context.meta) {
+            request.meta = Some(meta);
+        }
         if !self.tool_profile.allows_tool(request.name.as_ref()) {
             return Err(McpError::invalid_params(
                 format!(

@@ -2782,8 +2782,9 @@ impl AiMemoryServer {
     ///   raw client-supplied headers.
     /// - `session_id` comes from the same `ActorContext` when the auth
     ///   middleware filled it; if not, falls back to the rung-4
-    ///   `X-Memory-Actor-Session-Id` request header, then native request
-    ///   `_meta["ai.opencode/sessionID"]`, then the transport's
+    ///   `X-Memory-Actor-Session-Id` request header, then the native request
+    ///   `_meta` session (OpenCode 2, Codex; `crate::native_session`), then the
+    ///   transport's
     ///   `Mcp-Session-Id` header. The native id matches lifecycle hooks; a
     ///   transport id does not, and only `--http-stateful` issues one (the
     ///   default stateless transport never does, so clients send none).
@@ -2817,8 +2818,8 @@ impl AiMemoryServer {
 
     /// The lifecycle-hook session the caller runs in, when its client says
     /// so: the auth middleware's `ActorContext`, the session-aware bridge's
-    /// `X-Memory-Actor-Session-Id` header, or OpenCode 2's native
-    /// `_meta["ai.opencode/sessionID"]`. Never the transport's
+    /// `X-Memory-Actor-Session-Id` header, or the native `_meta` session
+    /// OpenCode 2 and Codex send (`crate::native_session`). Never the transport's
     /// `Mcp-Session-Id`, which names an MCP connection and not a session the
     /// hooks recorded.
     ///
@@ -11102,14 +11103,11 @@ fn attach_native_session(
     extensions: &mut rmcp::model::Extensions,
     meta: &rmcp::model::RequestMetaObject,
 ) {
-    // OpenCode 2 (2.0.4+) sends this on every tools/call, never on
-    // initialize. Its transport session is shared per (server, directory).
-    let Some(session_id) = meta
-        .get("ai.opencode/sessionID")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-    else {
+    // OpenCode 2 and Codex send it on every tools/call, never on initialize
+    // (`crate::native_session`). OpenCode's transport session is shared per
+    // (server, directory); a Codex app-server can run several threads on one
+    // stdio bridge.
+    let Some(session_id) = crate::native_session::session_id(meta) else {
         return;
     };
     let OptionalParts(mut parts) = OptionalParts::from_extensions(extensions);
@@ -12866,12 +12864,19 @@ mod tests {
         // `sessionID` is not an OpenCode key, so the transport id wins.
         let alias = serde_json::json!({"sessionID": "alias-session"});
         let none = serde_json::json!({});
+        // Codex names its root session with the thread it runs on.
+        let codex = serde_json::json!({"sessionId": " codex-root ", "threadId": "codex-child"});
+        // A bare `sessionId` is not Codex's pair: the transport id wins.
+        let bare = serde_json::json!({"sessionId": "bare-session"});
         for (context_session, header_session, meta, expected) in [
             (None, None, &native, "native-session"),
             // Same shared transport, another native session: another slot.
             (None, None, &other_native, "other-native"),
             (None, None, &alias, "transport-session"),
             (None, None, &none, "transport-session"),
+            (None, None, &codex, "codex-root"),
+            (None, None, &bare, "transport-session"),
+            (None, Some("header-session"), &codex, "header-session"),
             (None, Some("header-session"), &native, "header-session"),
             (
                 Some("context-session"),
@@ -12921,21 +12926,24 @@ mod tests {
             serde_json::json!(" \t "),
             serde_json::json!(" ses_native "),
         ] {
-            let mut extensions = rmcp::model::Extensions::new();
-            let meta = serde_json::from_value(
+            for shape in [
                 serde_json::json!({"ai.opencode/sessionID": value, "user": "root"}),
-            )
-            .unwrap();
-            attach_native_session(&mut extensions, &meta);
-            let OptionalParts(parts) = OptionalParts::from_extensions(&extensions);
-            let actor = AiMemoryServer::actor_key_from_parts(Some(&parts));
-            assert_eq!(actor.user, None);
-            assert_eq!(
-                actor.session_id.as_deref(),
-                value.as_str().map(str::trim).filter(|id| !id.is_empty())
-            );
-            assert!(parts.extensions.get::<ActorContext>().is_none());
-            assert!(parts.extensions.get::<AuthLevel>().is_none());
+                serde_json::json!({"sessionId": value, "threadId": "codex-thread",
+                                   "user": "root", "auth": "root"}),
+            ] {
+                let mut extensions = rmcp::model::Extensions::new();
+                let meta = serde_json::from_value(shape).unwrap();
+                attach_native_session(&mut extensions, &meta);
+                let OptionalParts(parts) = OptionalParts::from_extensions(&extensions);
+                let actor = AiMemoryServer::actor_key_from_parts(Some(&parts));
+                assert_eq!(actor.user, None);
+                assert_eq!(
+                    actor.session_id.as_deref(),
+                    value.as_str().map(str::trim).filter(|id| !id.is_empty())
+                );
+                assert!(parts.extensions.get::<ActorContext>().is_none());
+                assert!(parts.extensions.get::<AuthLevel>().is_none());
+            }
         }
     }
 
@@ -20505,8 +20513,9 @@ mod tests {
 
     /// `"current"` is a name the client supplies, not a credential: pointing
     /// the bridge header at another operator's session reads it as not found,
-    /// exactly as the explicit id would. Control: the owner's own header and
-    /// OpenCode 2's `_meta` session id both resolve to their own session.
+    /// exactly as the explicit id would, and so does a Codex `_meta` pair.
+    /// Control: the owner's own header, OpenCode 2's `_meta` session id and
+    /// the owner's Codex `_meta` pair each resolve to their own session.
     #[tokio::test]
     async fn read_current_session_never_reaches_a_foreign_session() {
         let (_tmp, store, server, ws, proj) = setup_server().await;
@@ -20562,6 +20571,38 @@ mod tests {
         assert_eq!(
             page["session"]["session_id"],
             SessionId::from_native(opencode).to_string(),
+            "{page}"
+        );
+
+        // Codex's `_meta` pair, through the real attach path, gets the same
+        // owner check: bob naming alice's session reads it as not found, and
+        // alice naming it from a subagent thread reads her root session.
+        let codex_parts = |user: &str| {
+            let mut parts = test_parts_default();
+            parts.extensions.insert(AuthLevel::User);
+            parts.extensions.insert(ActorContext {
+                user: Some(user.into()),
+                ..ActorContext::default()
+            });
+            let mut extensions = rmcp::model::Extensions::new();
+            extensions.insert(parts);
+            let meta = serde_json::from_value(
+                serde_json::json!({"sessionId": alices, "threadId": "codex-subagent"}),
+            )
+            .unwrap();
+            attach_native_session(&mut extensions, &meta);
+            OptionalParts::from_extensions(&extensions).0
+        };
+        let err = current_session_read(&server, codex_parts("bob"))
+            .await
+            .expect_err("bob's Codex _meta naming alice's session must not read it");
+        assert!(err.message.contains("not found"), "{}", err.message);
+        let page = current_session_read(&server, codex_parts("alice"))
+            .await
+            .unwrap();
+        assert_eq!(
+            page["session"]["session_id"],
+            SessionId::from_native(alices).to_string(),
             "{page}"
         );
     }
