@@ -179,6 +179,33 @@ merges stay clean). This fork publishes its own tags in parallel:
 Do not retag upstream `vX.Y.Z` on fork `main`. GitHub `origin` is
 `OwnerCode/ai-memory` (transferred from `NetoMouraJs/ai-memory`).
 
+## Build cache
+
+Keep **one** fixed Cargo output directory. Do not invent per-agent or
+per-worktree `target/` trees (that is what blew past 80 GiB here and ~150 GiB
+on Onetho before its shared caches).
+
+| Name | Path | Use |
+|---|---|---|
+| **Normal** (default) | `<checkout>/target` | Everyday `cargo t` / `cargo build --release` / packaging into `target/dist-custom` |
+| **Optional absolute** | `CARGO_TARGET_DIR` → e.g. `<checkout>/.ai/.local/build` | Same cache from another cwd; create the folder once; `.ai/` stays out of git |
+
+Rules:
+
+1. Prefer the default `<checkout>/target` unless a second checkout or sandbox
+   forces an absolute `CARGO_TARGET_DIR` — then always the same absolute path.
+2. Give rust-analyzer its own dir (`rust-analyzer.cargo.targetDir = true`) so
+   save-triggered checks do not lock the Normal cache.
+3. **Do not** `cargo clean` after routine builds or installs. Clean only at
+   milestones: after an `oc-v…` tag/release packaging, when `target/` grows
+   past a comfortable threshold (~20–30 GiB of stale `debug/` test binaries is
+   plenty), or about weekly with
+   `cargo clean-all --keep-days 7 <checkout>` (lists old target dirs; confirm
+   before delete). Deleting the cache is safe; the next build regenerates it.
+4. Companion crates (`companions/*/`) keep their own workspace `target/` only
+   when you build them; the desktop Tauri app does **not** merge into the
+   root cache. Clean those separately if they appear.
+
 ## Upstream sync log
 
 - **2026-12-11** — `sync/upstream-unreleased` merged `upstream/main`
