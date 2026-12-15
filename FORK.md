@@ -214,6 +214,26 @@ ai-memory upgrade --force
 
 Upstream `release.yml` stays untouched and still only fires on `v*.*.*`.
 
+### Next phases (backlog)
+
+Do these after Phase 1 (mirror + Pages + `release_base_url`) is proven on a
+machine with `ai-memory upgrade --version oc-v…`.
+
+1. **Upgrade knows `oc-v…` (ownercode profile).** Accept pinned tags without
+   rewriting them to `v…`; compare “already up to date?” to the installed fork
+   release (not only `CARGO_PKG_VERSION` / upstream `3.7.4`); optionally record
+   the fork tag in `capabilities` next to `build: ownercode`. Goal:
+   `ai-memory upgrade` with no `--force` when `latest/tag` advances.
+2. **GitHub latest without Akita.** If `release_base_url` is ever a
+   `github.com/OwnerCode/…` URL, resolve latest from OwnerCode (today any
+   `github.com` base still calls `akitaonrails/ai-memory`). Prefer keeping the
+   Pages / non-`github.com` base unless this is needed.
+3. **CI noise on the fork.** Disable or ignore upstream-only schedules that
+   stay red (nix/CodeQL/secret-scan/sdk-ts-publish as unused); keep a small
+   green gate that matters for OwnerCode, plus `oc-release`.
+4. **Optional:** Linux (and later macOS) assets on the same mirror layout;
+   document Scoop/local tap only if we actually publish them.
+
 ## Build cache
 
 Keep **one** fixed Cargo output directory. Do not invent per-agent or
