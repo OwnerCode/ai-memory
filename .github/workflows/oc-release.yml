@@ -1,0 +1,218 @@
+name: oc-release
+
+# OwnerCode fork CD: build the Windows upgrade zip for an `oc-v*` tag, attach
+# it to a GitHub Release, and publish the static mirror that `ai-memory upgrade`
+# already understands when `release_base_url` is a non-github.com base:
+#
+#   {base}/latest/tag
+#   {base}/download/{tag}/ai-memory-windows-x86_64.zip
+#   {base}/download/{tag}/ai-memory-windows-x86_64.zip.sha256
+#
+# Default base after Pages is enabled (Settings → Pages → GitHub Actions):
+#   https://ownercode.github.io/ai-memory
+#
+# Does not touch upstream `release.yml` (that still fires only on `v*.*.*`).
+
+on:
+  push:
+    tags:
+      - 'oc-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing oc-v* tag to rebuild and republish
+        required: true
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oc-release-${{ github.event.inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: validate oc-v tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - id: tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_TAG:-}" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$REF_NAME"
+          fi
+          case "$tag" in
+            oc-v*) ;;
+            *)
+              echo "tag must match oc-v* (got: $tag)" >&2
+              exit 1
+              ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: windows x86_64 zip
+    needs: validate
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - run: rustup toolchain install --no-self-update
+
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: oc-release-windows
+          save-if: false
+
+      - name: Build release binary
+        run: cargo build --locked --release -p ai-memory-cli
+
+      - name: Create release zip
+        shell: pwsh
+        env:
+          RELEASE_ARTIFACT: ai-memory-windows-x86_64
+        run: |
+          $artifact = $env:RELEASE_ARTIFACT
+          $stage = "dist/$artifact"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target/release/ai-memory.exe "$stage/ai-memory.exe"
+          Copy-Item -Recurse hooks "$stage/hooks"
+          New-Item -ItemType Directory -Force -Path "$stage/crates/ai-memory-cli/templates" | Out-Null
+          Copy-Item crates/ai-memory-cli/templates/config.default.toml `
+            "$stage/crates/ai-memory-cli/templates/config.default.toml"
+          New-Item -ItemType Directory -Force -Path "$stage/docs" | Out-Null
+          Copy-Item README.md, LICENSE $stage
+          Copy-Item docs/install.md "$stage/docs/install.md"
+          Copy-Item docs/windows.md "$stage/docs/windows.md"
+          $zip = "$artifact.zip"
+          Get-ChildItem $stage | Compress-Archive -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip`n" | Out-File -Encoding ascii -NoNewline "$zip.sha256"
+
+      - name: Smoke test release zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "ai-memory-windows-x86_64.zip"
+          $smoke = "dist/smoke-windows-zip"
+          Expand-Archive $zip -DestinationPath $smoke -Force
+          & "$smoke/ai-memory.exe" --version
+          foreach ($path in @(
+            "hooks",
+            "crates/ai-memory-cli/templates/config.default.toml",
+            "docs/install.md",
+            "docs/windows.md",
+            "README.md",
+            "LICENSE"
+          )) {
+            if (-not (Test-Path "$smoke/$path")) {
+              throw "Windows release zip missing $path"
+            }
+          }
+          $checksum = Get-Content "$zip.sha256" -Raw
+          if ($checksum -cnotmatch '^[0-9a-f]{64}  ai-memory-windows-x86_64\.zip\n$') {
+            throw "Windows release zip checksum is not sha256sum format"
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ai-memory-windows-x86_64
+          path: |
+            ai-memory-windows-x86_64.zip
+            ai-memory-windows-x86_64.zip.sha256
+
+  publish:
+    name: GitHub Release + upgrade mirror
+    needs: [validate, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Fetch existing Pages tree (keep prior oc-v downloads)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          ref: gh-pages
+          path: mirror
+          persist-credentials: false
+
+      - name: Ensure mirror root
+        run: |
+          set -euo pipefail
+          mkdir -p mirror
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ai-memory-windows-x86_64
+          path: artifacts
+
+      - name: Stage download/{tag} and latest/tag
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          dest="mirror/download/${TAG}"
+          mkdir -p "$dest" mirror/latest
+          cp artifacts/ai-memory-windows-x86_64.zip "$dest/"
+          cp artifacts/ai-memory-windows-x86_64.zip.sha256 "$dest/"
+          printf '%s\n' "$TAG" > mirror/latest/tag
+          cat > mirror/index.html <<EOF
+          <!doctype html>
+          <meta charset="utf-8">
+          <title>ai-memory OwnerCode upgrade mirror</title>
+          <p>Fork upgrade mirror for <code>ai-memory upgrade</code>.</p>
+          <ul>
+            <li><a href="latest/tag">latest/tag</a></li>
+            <li><a href="download/${TAG}/">download/${TAG}/</a></li>
+          </ul>
+          <p>Set <code>release_base_url</code> / <code>AI_MEMORY_RELEASE_BASE_URL</code>
+          to this site root (no trailing slash).</p>
+          EOF
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              artifacts/ai-memory-windows-x86_64.zip \
+              artifacts/ai-memory-windows-x86_64.zip.sha256 \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" \
+              artifacts/ai-memory-windows-x86_64.zip \
+              artifacts/ai-memory-windows-x86_64.zip.sha256 \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" \
+              --notes "OwnerCode fork release \`${TAG}\`. Upgrade mirror: https://ownercode.github.io/ai-memory (after Pages is enabled)."
+          fi
+
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: mirror
+
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

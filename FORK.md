@@ -174,10 +174,45 @@ merges stay clean). This fork publishes its own tags in parallel:
 
 | Fork tag | Upstream base | Notes |
 |---|---|---|
-| `oc-v1.0.0` | `v3.7.4` + Unreleased sync + `custom/codex-mcp-session` | First OwnerCode release line. `upgrade` still uses `download/v3.7.4/` + `--force` until the ownercode profile learns `oc-v…`. |
+| `oc-v1.0.0` | `v3.7.4` + Unreleased sync + `custom/codex-mcp-session` | First OwnerCode release line. Rebuild with `oc-release` (workflow_dispatch) to fill the upgrade mirror. |
 
 Do not retag upstream `vX.Y.Z` on fork `main`. GitHub `origin` is
 `OwnerCode/ai-memory` (transferred from `NetoMouraJs/ai-memory`).
+
+### CD (`oc-release`)
+
+Workflow [`.github/workflows/oc-release.yml`](.github/workflows/oc-release.yml)
+runs on `oc-v*` tags (and `workflow_dispatch` with an existing tag). It:
+
+1. Builds the Windows zip the same way as upstream `release.yml`.
+2. Attaches it to a GitHub Release on that tag.
+3. Publishes the static upgrade mirror on GitHub Pages:
+   - `{base}/latest/tag` → e.g. `oc-v1.0.0`
+   - `{base}/download/{tag}/ai-memory-windows-x86_64.zip`
+   - `{base}/download/{tag}/ai-memory-windows-x86_64.zip.sha256`
+
+**One-time:** repo Settings → Pages → Source = **GitHub Actions**.
+
+**Machine config** (`skills_profile = "ownercode"` already requires this):
+
+```toml
+release_base_url = "https://ownercode.github.io/ai-memory"
+```
+
+or `AI_MEMORY_RELEASE_BASE_URL` to the same value (no trailing slash). That host
+is not `github.com`, so `upgrade` uses `/latest/tag` instead of the upstream
+Akita API.
+
+Until the ownercode profile compares `oc-v…` to an installed fork version,
+pin or force as needed:
+
+```bash
+ai-memory upgrade --version oc-v1.0.0
+# or, after a new tag is the latest/tag tip:
+ai-memory upgrade --force
+```
+
+Upstream `release.yml` stays untouched and still only fires on `v*.*.*`.
 
 ## Build cache
 
