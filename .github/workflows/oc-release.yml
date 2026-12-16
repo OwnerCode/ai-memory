@@ -23,6 +23,11 @@ on:
         description: Existing oc-v* tag to rebuild and republish
         required: true
         type: string
+      pages_only:
+        description: Skip build/release; republish Pages mirror from existing Release assets
+        required: false
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -63,17 +68,18 @@ jobs:
 
   windows:
     name: windows x86_64 zip
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.pages_only != true }}
     needs: validate
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.validate.outputs.tag }}
 
       - run: rustup toolchain install --no-self-update
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@master
         with:
           shared-key: oc-release-windows
           save-if: false
@@ -128,7 +134,7 @@ jobs:
             throw "Windows release zip checksum is not sha256sum format"
           }
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: ai-memory-windows-x86_64
           path: |
@@ -137,12 +143,13 @@ jobs:
 
   release:
     name: GitHub Release
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.pages_only != true }}
     needs: [validate, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: ai-memory-windows-x86_64
           path: artifacts
@@ -169,7 +176,10 @@ jobs:
 
   pages:
     name: upgrade mirror (Pages)
-    needs: [validate, windows]
+    # After a full build, wait for the Release so assets exist. pages_only
+    # republishes from an already-published Release without rebuilding.
+    needs: [validate, release]
+    if: ${{ always() && needs.validate.result == 'success' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.pages_only == true)) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -180,7 +190,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Fetch existing Pages tree (keep prior oc-v downloads)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         continue-on-error: true
         with:
           ref: gh-pages
@@ -190,10 +200,19 @@ jobs:
       - name: Ensure mirror root
         run: mkdir -p mirror
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ai-memory-windows-x86_64
-          path: artifacts
+      - name: Download zip from GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'ai-memory-windows-x86_64.zip*' \
+            --dir artifacts
+          test -f artifacts/ai-memory-windows-x86_64.zip
+          test -f artifacts/ai-memory-windows-x86_64.zip.sha256
 
       - name: Stage download/{tag} and latest/tag
         env:
@@ -218,11 +237,13 @@ jobs:
           to this site root (no trailing slash).</p>
           EOF
 
-      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+      - uses: actions/configure-pages@v5
 
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+      # v5 pins actions/upload-artifact@v7 (already in actions.lock). v3 still
+      # pulled upload-artifact@v4 as a floating tag and the lockfile rejected it.
+      - uses: actions/upload-pages-artifact@v5.0.0
         with:
           path: mirror
 
       - id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        uses: actions/deploy-pages@v4

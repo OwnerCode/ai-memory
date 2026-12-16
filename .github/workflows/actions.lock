@@ -27,14 +27,13 @@ workflows:
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877'
     '.github/workflows/oc-release.yml':
-        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b'
-        - 'actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e'
-        - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
-        - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
-        - 'actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa'
-        - 'swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266'
+        - 'actions/checkout@v7.0.1'
+        - 'actions/configure-pages@v5'
+        - 'actions/deploy-pages@v4'
+        - 'actions/download-artifact@v8.0.2'
+        - 'actions/upload-artifact@v7.0.2'
+        - 'actions/upload-pages-artifact@v5.0.0'
+        - 'swatinem/rust-cache@master'
     '.github/workflows/plugins.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
@@ -66,12 +65,17 @@ dependencies:
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
-    'actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b':
+    'actions/checkout@v7.0.1':
+        ref: 'v7.0.1'
+        commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
+        owner_id: 44036562
+        repo_id: 197814629
+    'actions/configure-pages@v5':
         ref: 'v5'
         commit: 'sha1-983d7736d9b0ae728b81ab479565c72886d7745b'
         owner_id: 44036562
         repo_id: 513659658
-    'actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e':
+    'actions/deploy-pages@v4':
         ref: 'v4'
         commit: 'sha1-d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e'
         owner_id: 44036562
@@ -81,26 +85,38 @@ dependencies:
         commit: 'sha1-9000827ccba6bdab643e8b6fd33ac0654aef8333'
         owner_id: 44036562
         repo_id: 192626254
+    'actions/download-artifact@v8.0.2':
+        ref: 'v8.0.2'
+        commit: 'sha1-9000827ccba6bdab643e8b6fd33ac0654aef8333'
+        owner_id: 44036562
+        repo_id: 192626254
     'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1':
         ref: 'v7.1.0'
         commit: 'sha1-949feb2413d6458794dcd2491c4babbbce0c15c1'
         owner_id: 44036562
         repo_id: 189476904
+    'actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f':
+        ref: 'v7.0.0'
+        commit: 'sha1-bbbca2ddaa5d8feaa63e36b76fdaad77386f024f'
+        owner_id: 44036562
+        repo_id: 192625955
     'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9':
         ref: 'v7.0.2'
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
-    'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02':
-        ref: 'v4'
-        commit: 'sha1-ea165f8d65b6e75b540449e92b4886f43607fa02'
+    'actions/upload-artifact@v7.0.2':
+        ref: 'v7.0.2'
+        commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
-    'actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa':
-        ref: 'v3'
-        commit: 'sha1-56afc609e74202658d3ffba0e8f6dda462b719fa'
+    'actions/upload-pages-artifact@v5.0.0':
+        ref: 'v5.0.0'
+        commit: 'sha1-fc324d3547104276b827a68afc52ff2a11cc49c9'
         owner_id: 44036562
         repo_id: 496012378
+        uses:
+            - 'actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f'
     'astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e':
         ref: 'v10.4.1'
         commit: 'sha1-2a39bcff78b189a5800d31cfcf0205c7a3e8381e'
@@ -152,6 +168,11 @@ dependencies:
         owner_id: 90395851
         repo_id: 242854909
     'swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266':
+        ref: 'master'
+        commit: 'sha1-eedcf2fb1c22f010a0eb66b92f378c110977f266'
+        owner_id: 580492
+        repo_id: 298565987
+    'swatinem/rust-cache@master':
         ref: 'master'
         commit: 'sha1-eedcf2fb1c22f010a0eb66b92f378c110977f266'
         owner_id: 580492
