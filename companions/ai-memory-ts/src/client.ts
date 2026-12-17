@@ -619,6 +619,7 @@ export class HandoffsNamespace {
         next_steps: a.nextSteps,
         files_touched: a.filesTouched,
         shared: a.shared === true ? true : undefined,
+        to_agent: a.toAgent,
       }),
       true,
       options,

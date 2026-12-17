@@ -1327,3 +1327,161 @@ async fn startup_claim_snapshots_only_the_handoff_its_scope_owner_and_receiver_c
         "a replay must not deliver the snapshot twice"
     );
 }
+
+fn addressed(
+    workspace_id: WorkspaceId,
+    project_id: ProjectId,
+    summary: &str,
+    to_agent: Option<AgentKind>,
+) -> NewHandoff {
+    NewHandoff {
+        to_agent,
+        ..handoff(workspace_id, project_id, summary, None)
+    }
+}
+
+fn accepted_by(
+    handoff_id: HandoffId,
+    workspace_id: WorkspaceId,
+    project_id: ProjectId,
+    agent: AgentKind,
+) -> HandoffAcceptance {
+    HandoffAcceptance {
+        accepting_agent: agent,
+        ..acceptance(
+            handoff_id,
+            workspace_id,
+            project_id,
+            None,
+            OwnerFilter::Unattributed,
+            None,
+        )
+    }
+}
+
+/// A handoff addressed to one harness (`to_agent`) is neither offered to nor
+/// claimable by another one, at SessionStart or through an explicit accept;
+/// the addressed harness still takes it.
+#[tokio::test]
+async fn an_addressed_handoff_is_claimed_only_by_its_harness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (ws, proj) = scope(&store).await;
+    let id = store
+        .writer
+        .insert_handoff(addressed(ws, proj, "for codex", Some(AgentKind::Codex)))
+        .await
+        .unwrap();
+    let anyone = OwnerFilter::Unattributed;
+
+    for agent in [AgentKind::ClaudeCode, AgentKind::Grok, AgentKind::Other] {
+        assert!(
+            store
+                .reader
+                .latest_open_handoff_for_agent(ws, proj, None, anyone.clone(), agent)
+                .await
+                .unwrap()
+                .is_none(),
+            "{agent:?} must not be offered a handoff addressed to codex"
+        );
+        assert!(
+            store
+                .reader
+                .startup_handoff(
+                    ws,
+                    proj,
+                    None,
+                    anyone.clone(),
+                    jiff::Timestamp::now(),
+                    agent
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "{agent:?} must not receive a handoff addressed to codex at SessionStart"
+        );
+        assert!(
+            !store
+                .writer
+                .accept_handoff(accepted_by(id, ws, proj, agent))
+                .await
+                .unwrap(),
+            "{agent:?} must not claim a handoff addressed to codex"
+        );
+    }
+    // The refused claims left it open for its harness.
+    let open = store
+        .reader
+        .latest_open_handoff(ws, proj, None, anyone.clone())
+        .await
+        .unwrap()
+        .expect("still open after refused claims");
+    assert_eq!(open.scope.id, id);
+    assert_eq!(
+        store
+            .reader
+            .latest_open_handoff_for_agent(ws, proj, None, anyone.clone(), AgentKind::Codex)
+            .await
+            .unwrap()
+            .map(|h| h.scope.id),
+        Some(id)
+    );
+    assert!(
+        store
+            .writer
+            .accept_handoff(accepted_by(id, ws, proj, AgentKind::Codex))
+            .await
+            .unwrap(),
+        "the addressed harness claims it"
+    );
+}
+
+/// An addressed handoff must not shadow an older unaddressed one: every other
+/// harness still gets the baton meant for anyone.
+#[tokio::test]
+async fn an_addressed_handoff_does_not_hide_an_unaddressed_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (ws, proj) = scope(&store).await;
+    let anyone_id = store
+        .writer
+        .insert_handoff(addressed(ws, proj, "for anyone", None))
+        .await
+        .unwrap();
+    let codex_id = store
+        .writer
+        .insert_handoff(addressed(ws, proj, "for codex", Some(AgentKind::Codex)))
+        .await
+        .unwrap();
+    let filter = OwnerFilter::Unattributed;
+
+    let for_claude = store
+        .reader
+        .startup_handoff(
+            ws,
+            proj,
+            None,
+            filter.clone(),
+            jiff::Timestamp::now(),
+            AgentKind::ClaudeCode,
+        )
+        .await
+        .unwrap()
+        .map(|h| h.scope.id);
+    assert_eq!(for_claude, Some(anyone_id));
+    let for_codex = store
+        .reader
+        .latest_open_handoff_for_agent(ws, proj, None, filter.clone(), AgentKind::Codex)
+        .await
+        .unwrap()
+        .map(|h| h.scope.id);
+    assert_eq!(for_codex, Some(codex_id), "newest eligible for codex");
+    assert!(
+        store
+            .writer
+            .accept_handoff(accepted_by(anyone_id, ws, proj, AgentKind::ClaudeCode))
+            .await
+            .unwrap(),
+        "an unaddressed handoff stays claimable by any harness"
+    );
+}

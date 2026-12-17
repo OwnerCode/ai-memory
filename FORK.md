@@ -191,6 +191,29 @@ header. Row 4l2 of `docs/security-boundaries.md` lists the adversarial test.
 Candidate for upstream. **On every upstream merge:** re-check
 `caller_hook_session_id`, the run spawn sites and `grok_upsert_mcp_server`.
 
+### `custom/handoff-to-agent`
+
+The `handoffs.to_agent` column has existed since V02, but nothing wrote it and
+no claim read it, so any harness consumed any baton. Now:
+
+- **Begin.** `memory_handoff_begin` takes `to_agent` (a known harness; an
+  unknown name is refused rather than stored as `other`) and echoes it.
+- **Claim.** `accept_handoff_in_transaction` claims only when `to_agent` is
+  NULL or the accepting agent, so the SessionStart claim, Grok's PostToolUse
+  claim and `memory_handoff_accept` refuse alike.
+- **Selection.** `startup_handoff` and the new `latest_open_handoff_for_agent`
+  skip rows addressed to another harness, so a non-claiming SessionStart never
+  shows them and they never shadow an unaddressed baton. `memory_handoff_accept`
+  refuses a requested id addressed elsewhere by name. The accepting agent comes
+  from the caller's recorded session; a caller with none takes only unaddressed
+  rows. `memory_handoff_list` is unchanged and shows `to_agent`.
+- **Docs and SDK.** `docs/usage.md`, row 4b2 of `docs/security-boundaries.md`,
+  the TypeScript SDK (`toAgent`, schema snapshot, coverage, unit test) and the
+  ownercode handoff skill block.
+
+No migration. Candidate for upstream. **On every upstream merge:** re-check
+`accept_handoff_in_transaction`, `open_handoff_for` and `memory_handoff_accept`.
+
 ## Fork releases
 
 Upstream keeps `vX.Y.Z` (and `Cargo.toml` / `--version` stay on that number so

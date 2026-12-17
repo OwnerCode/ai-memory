@@ -3076,6 +3076,7 @@ async fn fetch_and_accept_handoff_at_for_caller(
                 query.cwd.clone(),
                 owner_filter.clone(),
                 busy_since,
+                agent,
             )
             .await?
     } else {
@@ -23342,6 +23343,81 @@ pub(crate) mod tests {
                 "child: {child}"
             );
         }
+    }
+
+    /// SessionStart delivers a handoff addressed to one harness (`to_agent`)
+    /// only to that harness: another harness starting first neither sees nor
+    /// consumes it, whether session starts claim (`claim_on_session_start`) or
+    /// only show the baton.
+    #[tokio::test]
+    async fn session_start_delivers_an_addressed_handoff_only_to_its_harness() {
+        for claim in [true, false] {
+            addressed_handoff_startup_case(claim).await;
+        }
+    }
+
+    async fn addressed_handoff_startup_case(claim: bool) {
+        let tmp = TempDir::new().unwrap();
+        let mut state = make_state(&tmp).await;
+        state.claim_handoff_on_session_start = claim;
+        let id = state
+            .writer
+            .insert_manual_handoff(ai_memory_core::NewHandoff {
+                workspace_id: state.workspace_id,
+                project_id: state.project_id,
+                from_session_id: None,
+                from_agent: AgentKind::ClaudeCode,
+                to_agent: Some(AgentKind::Codex),
+                cwd: None,
+                summary: "ADDRESSED-TO-CODEX".into(),
+                open_questions: Vec::new(),
+                next_steps: Vec::new(),
+                files_touched: Vec::new(),
+                owner_user: None,
+            })
+            .await
+            .unwrap()
+            .to_string();
+        // A claiming start renders the baton; a non-claiming one names its id.
+        let marker = if claim {
+            "ADDRESSED-TO-CODEX"
+        } else {
+            id.as_str()
+        };
+        let start = |agent: &str| HandoffQuery {
+            agent: Some(agent.into()),
+            workspace: Some("default".into()),
+            project: Some("scratch".into()),
+            ..Default::default()
+        };
+
+        for other in ["claude-code", "grok"] {
+            let body = fetch_and_accept_handoff(&state, start(other), None, Vec::new(), None)
+                .await
+                .unwrap()
+                .unwrap_or_default();
+            assert!(
+                !body.contains("ADDRESSED-TO-CODEX") && !body.contains(&id),
+                "claim={claim} {other}: {body}"
+            );
+        }
+        let codex = fetch_and_accept_handoff(&state, start("codex"), None, Vec::new(), None)
+            .await
+            .unwrap()
+            .expect("codex receives the handoff addressed to it");
+        assert!(codex.contains(marker), "claim={claim}: {codex}");
+        let still_open = state
+            .reader
+            .latest_open_handoff(
+                state.workspace_id,
+                state.project_id,
+                None,
+                ai_memory_core::OwnerFilter::Any,
+            )
+            .await
+            .unwrap()
+            .is_some();
+        assert_eq!(still_open, !claim, "only a claiming start consumes it");
     }
 
     #[tokio::test]

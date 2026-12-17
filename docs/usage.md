@@ -71,6 +71,15 @@ project. Root-authorized recovery can pass `any_owner: true` to
 `memory_handoff_accept` or `memory_handoff_cancel`; normal callers cannot use
 that switch.
 
+To pass a baton to one harness, give `memory_handoff_begin` a `to_agent`
+(`codex`, `grok`, `claude-code`, …). Only a session of that harness can then
+claim it, whether at SessionStart, through Grok's PostToolUse claim, or with
+`memory_handoff_accept`; every other harness skips it and still receives the
+batons left for anyone. `memory_handoff_list` shows it to everyone, with its
+`to_agent`. The accepting harness comes from the caller's recorded session, so
+an MCP client that forwards no session id can claim only handoffs without a
+`to_agent`. Automatic SessionEnd handoffs never set one.
+
 Handoffs are next-session transfer, not a live message bus between agents that
 are still running. In particular, Antigravity fetches a handoff only once per
 conversation: on `SessionStart`, or on builds without it, on the first turn's

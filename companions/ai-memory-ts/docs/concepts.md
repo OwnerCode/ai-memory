@@ -132,7 +132,9 @@ On a server with several operators, a handoff belongs to the operator that
 created it. Others cannot list or claim it unless it was begun with
 `shared: true`. `anyOwner: true` is a root-only recovery switch. Handoffs made
 with the root token have no owner. `handoffs.list` shows open handoffs without
-claiming any, and `handoffs.cancel` expires one. See [usage.md](../../../docs/usage.md).
+claiming any, and `handoffs.cancel` expires one. Begin with
+`toAgent: "codex"` (or another harness) when only that harness should claim it.
+See [usage.md](../../../docs/usage.md).
 
 Never retry an `accept` that timed out without checking first: the first call
 may have claimed it ([troubleshooting](troubleshooting.md#uncertain-timeouts)).

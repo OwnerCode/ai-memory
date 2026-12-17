@@ -849,6 +849,11 @@ export interface BeginHandoffArgs extends ScopedArgs {
   filesTouched?: string[];
   /** Publish to everyone in the project instead of keeping it for this operator. */
   shared?: boolean;
+  /**
+   * Harness that may claim it (`claude-code`, `codex`, `grok`, …); omit for
+   * any harness. An unknown name is refused by the server.
+   */
+  toAgent?: string;
 }
 
 /** Result of {@link HandoffsNamespace.begin}. */

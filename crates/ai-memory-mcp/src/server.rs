@@ -412,7 +412,8 @@ Tool index (each tool's full routing follows):\n\
   when leaving a handoff for a named sibling workspace/project. \
   Handoffs belong to their creator by default; pass \
   `shared=true` only when the user explicitly wants any operator in the \
-  project to receive it.\n\
+  project to receive it. Pass `to_agent` only when the user names the \
+  harness that should continue; only that harness can then claim it.\n\
 - `memory_handoff_cancel` — when you realize you mistakenly called \
   `memory_handoff_begin`, or the user explicitly asks to discard a \
   pending handoff. Requires the exact `handoff_id` from the begin call \
@@ -1752,6 +1753,12 @@ struct HandoffBeginArgs {
     /// project up next.
     #[serde(default)]
     shared: Option<bool>,
+    /// Harness that may receive the handoff (`claude-code`, `codex`, `grok`,
+    /// …). Only a session of that harness can claim it, at SessionStart or
+    /// through `memory_handoff_accept`; others still see it in
+    /// `memory_handoff_list`. Omit it for any harness.
+    #[serde(default)]
+    to_agent: Option<String>,
     /// Project to scope the handoff to. Session-aware clients may omit it for
     /// the current project. Static MCP clients must pass it together with
     /// `workspace` for every project-scoped call. When set to a name that
@@ -7769,7 +7776,9 @@ impl AiMemoryServer {
         operators, a teammate's session will not consume it. Pass \
         `shared: true` to hand the baton to whoever opens the project next. \
         `cwd` is recorded for reference; it does not restrict who receives a \
-        handoff created here. \
+        handoff created here. Pass `to_agent` (e.g. `codex`) only when the \
+        user names the harness that should continue: then only a session of \
+        that harness can claim it. \
         \
         Limits: `summary` 3000 chars; each `open_questions` / `next_steps` \
         item 1500 chars, at most 20 items and 6000 chars per list; each \
@@ -7789,6 +7798,7 @@ impl AiMemoryServer {
         OptionalParts(parts): OptionalParts,
     ) -> Result<CallToolResult, McpError> {
         let aps_actor = Self::actor_key_from_parts(Some(&parts));
+        let to_agent = parse_handoff_to_agent(args.to_agent.as_deref())?;
         // Handoffs bypass `Wiki::write_page` (they live in their own
         // table), so scrub the agent-supplied free-text here. We don't
         // touch `cwd` or `files_touched` — they're path lists that the
@@ -7913,7 +7923,7 @@ impl AiMemoryServer {
             project_id: proj,
             from_session_id: caller_session.as_ref().map(|session| session.session_id),
             from_agent,
-            to_agent: None,
+            to_agent,
             cwd: cwd.map(std::path::PathBuf::from),
             summary: cap_text_with_marker(
                 &raw_summary,
@@ -7947,6 +7957,9 @@ impl AiMemoryServer {
             })?;
         self.notify_operation_observers(admission.as_ref());
         let mut result = serde_json::json!({ "handoff_id": id.to_string() });
+        if let Some(agent) = to_agent {
+            result["to_agent"] = serde_json::Value::String(agent.as_str().to_owned());
+        }
         add_truncation_report(&mut result, truncation);
         if let Some(warning) = manifest_warning {
             result["manifest_warning"] = serde_json::Value::String(warning.to_string());
@@ -8142,15 +8155,54 @@ impl AiMemoryServer {
                     .map_err(|e| McpError::invalid_params(format!("invalid handoff_id: {e}"), None))
             })
             .transpose()?;
+        // Record the claiming harness the way handoff_begin records the
+        // sender: from the caller's own session in this scope, never a free
+        // argument. It also decides which addressed handoffs (`to_agent`) this
+        // caller may take; a caller with no recorded session takes only
+        // unaddressed ones.
+        let accepting_agent = self
+            .caller_session_agent_in_scope(
+                ws,
+                proj,
+                Self::caller_hook_session_id(&parts)
+                    .as_deref()
+                    .map(SessionId::from_native),
+                &crate::actor::actor_from_parts(&parts),
+            )
+            .await?
+            .unwrap_or(AgentKind::Other);
         let handoff = if let Some(handoff_id) = requested_id {
-            self.reader
+            let handoff = self
+                .reader
                 .handoff_by_id_in_scope(ws, proj, handoff_id, owner_filter.clone())
                 .await
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?
-                .filter(|h| h.lifecycle.state == HandoffState::Open)
+                .filter(|h| h.lifecycle.state == HandoffState::Open);
+            if let Some(addressee) = handoff
+                .as_ref()
+                .and_then(|h| h.origin.to_agent)
+                .filter(|addressee| *addressee != accepting_agent)
+            {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "handoff {handoff_id} is addressed to {}; this session is {}. \
+                         Open it in that harness, or read it with memory_handoff_list",
+                        addressee.as_str(),
+                        accepting_agent.as_str()
+                    ),
+                    None,
+                ));
+            }
+            handoff
         } else {
             self.reader
-                .latest_open_handoff(ws, proj, receiving_cwd.clone(), owner_filter.clone())
+                .latest_open_handoff_for_agent(
+                    ws,
+                    proj,
+                    receiving_cwd.clone(),
+                    owner_filter.clone(),
+                    accepting_agent,
+                )
                 .await
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?
         };
@@ -8178,23 +8230,9 @@ impl AiMemoryServer {
                 // it. The accept is an atomic compare-and-set, so a racing
                 // session (or a caller the owner does not admit) gets `false`
                 // here; returning the handoff anyway would hand the same baton
-                // to two agents.
-                // Record the claiming harness the way handoff_begin records the
-                // sender: from the caller's own session in this scope, never a
-                // free argument. The session itself stays off the claim, whose
+                // to two agents. The session itself stays off the claim, whose
                 // receiver check allows one baton per session and is the
                 // SessionStart hook's to spend.
-                let accepting_agent = self
-                    .caller_session_agent_in_scope(
-                        ws,
-                        proj,
-                        Self::caller_hook_session_id(&parts)
-                            .as_deref()
-                            .map(SessionId::from_native),
-                        &crate::actor::actor_from_parts(&parts),
-                    )
-                    .await?
-                    .unwrap_or(AgentKind::Other);
                 let claimed = self
                     .writer
                     .accept_handoff(ai_memory_core::HandoffAcceptance {
@@ -11115,6 +11153,22 @@ fn actor_session_header(parts: &axum::http::request::Parts) -> Option<String> {
 
 /// `{{name}}`, `${NAME}` or `$NAME` left as written. No harness session id
 /// contains these characters.
+/// `memory_handoff_begin`'s `to_agent`: blank means any harness. A name that
+/// is not a known harness is refused rather than stored as `other`, which
+/// would hand the baton to every client that records no session.
+fn parse_handoff_to_agent(raw: Option<&str>) -> Result<Option<AgentKind>, McpError> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    match AgentKind::from_wire(&raw.to_ascii_lowercase()) {
+        AgentKind::Other => Err(McpError::invalid_params(
+            format!("unknown to_agent {raw:?}: name a harness such as claude-code, codex or grok"),
+            None,
+        )),
+        agent => Ok(Some(agent)),
+    }
+}
+
 fn unexpanded_header_template(value: &str) -> bool {
     value.contains("{{") || value.contains("}}") || value.contains('$')
 }
@@ -28606,6 +28660,7 @@ mod tests {
                     project: None,
                     workspace: None,
                     shared: None,
+                    to_agent: None,
                 }),
                 OptionalParts(test_parts_default()),
             )
@@ -28651,6 +28706,7 @@ mod tests {
                     project: None,
                     workspace: None,
                     shared: None,
+                    to_agent: None,
                 }),
                 OptionalParts(test_parts_default()),
             )
@@ -28793,6 +28849,7 @@ mod tests {
                     project: None,
                     workspace: None,
                     shared: None,
+                    to_agent: None,
                 }),
                 OptionalParts(test_parts_default()),
             )
@@ -28870,6 +28927,7 @@ mod tests {
                     project: None,
                     workspace: None,
                     shared: None,
+                    to_agent: None,
                 }),
                 OptionalParts(test_parts_default()),
             )
@@ -28917,6 +28975,7 @@ mod tests {
                     project: None,
                     workspace: None,
                     shared: None,
+                    to_agent: None,
                 }),
                 OptionalParts(test_parts_default()),
             )
@@ -28975,6 +29034,7 @@ mod tests {
             project: None,
             workspace: None,
             shared: None,
+            to_agent: None,
         }
     }
 
@@ -29289,6 +29349,7 @@ mod tests {
                     project: Some("sibling-app".into()),
                     workspace: Some("djalmajr".into()),
                     shared: None,
+                    to_agent: None,
                 }),
                 OptionalParts(test_parts_default()),
             )
@@ -29370,6 +29431,7 @@ mod tests {
                     project: None,
                     workspace: None,
                     shared: None,
+                    to_agent: None,
                 }),
                 OptionalParts(test_parts_default()),
             )
@@ -29478,6 +29540,7 @@ mod tests {
                     project: None,
                     workspace: None,
                     shared: None,
+                    to_agent: None,
                 }),
                 OptionalParts(test_parts_default()),
             )
@@ -29494,6 +29557,7 @@ mod tests {
                     project: None,
                     workspace: None,
                     shared: None,
+                    to_agent: None,
                 }),
                 OptionalParts(test_parts_default()),
             )
@@ -29788,6 +29852,7 @@ mod tests {
                     project: None,
                     workspace: None,
                     shared: None,
+                    to_agent: None,
                 }),
                 OptionalParts(test_parts_default()),
             )
@@ -29836,6 +29901,7 @@ mod tests {
                     project: None,
                     workspace: None,
                     shared: None,
+                    to_agent: None,
                 }),
                 OptionalParts(test_parts_default()),
             )
@@ -31711,6 +31777,132 @@ mod tests {
             text.contains("\"status\": \"none_pending\""),
             "expected status=none_pending in: {text}",
         );
+    }
+
+    /// `to_agent` on `memory_handoff_begin` addresses the baton to one
+    /// harness: a session of another harness can neither claim it by id nor
+    /// receive it as the latest open handoff, and a caller with no recorded
+    /// session counts as no harness. The addressed harness still claims it.
+    #[tokio::test]
+    async fn memory_handoff_to_agent_is_claimed_only_by_that_harness() {
+        let (_tmp, store, server, ws, pj) = setup_server().await;
+        for (native, agent) in [
+            ("claude-to-agent", AgentKind::ClaudeCode),
+            ("codex-to-agent", AgentKind::Codex),
+        ] {
+            store
+                .writer
+                .begin_session(ai_memory_core::NewSession {
+                    occurred_at: None,
+                    id: SessionId::from_native(native),
+                    workspace_id: ws,
+                    project_id: pj,
+                    agent_kind: agent,
+                    cwd: None,
+                    actor_user: None,
+                    origin: None,
+                })
+                .await
+                .unwrap();
+        }
+        let session_parts = |native: &'static str| {
+            let mut parts = test_parts_default();
+            parts.headers.insert(
+                "x-memory-actor-session-id",
+                axum::http::HeaderValue::from_static(native),
+            );
+            parts
+        };
+        let begin = |to_agent: Option<&str>| HandoffBeginArgs {
+            to_agent: to_agent.map(str::to_owned),
+            ..handoff_args("for the next harness".into(), Vec::new(), Vec::new())
+        };
+
+        let err = server
+            .memory_handoff_begin(
+                Parameters(begin(Some("not-a-harness"))),
+                OptionalParts(session_parts("claude-to-agent")),
+            )
+            .await
+            .expect_err("an unknown harness is refused, not stored as other");
+        assert!(err.message.contains("unknown to_agent"), "{err:?}");
+
+        let begun = call_tool_json(
+            server
+                .memory_handoff_begin(
+                    Parameters(begin(Some("Codex"))),
+                    OptionalParts(session_parts("claude-to-agent")),
+                )
+                .await
+                .unwrap(),
+        );
+        assert_eq!(begun["to_agent"], "codex");
+        let id = begun["handoff_id"].as_str().unwrap().to_owned();
+        let accept = |handoff_id: Option<String>, parts| {
+            let server = server.clone();
+            async move {
+                server
+                    .memory_handoff_accept(
+                        Parameters(HandoffAcceptArgs {
+                            cwd: None,
+                            project: None,
+                            workspace: None,
+                            any_owner: None,
+                            handoff_id,
+                        }),
+                        OptionalParts(parts),
+                    )
+                    .await
+            }
+        };
+
+        let refused = accept(Some(id.clone()), session_parts("claude-to-agent"))
+            .await
+            .expect_err("claude must not claim a handoff addressed to codex");
+        assert!(
+            refused.message.contains("addressed to codex"),
+            "{refused:?}"
+        );
+        let latest = call_tool_json(
+            accept(None, session_parts("claude-to-agent"))
+                .await
+                .unwrap(),
+        );
+        assert!(
+            latest["handoff"].is_null(),
+            "not offered to claude: {latest}"
+        );
+        let anonymous = accept(Some(id.clone()), test_parts_default())
+            .await
+            .expect_err("a caller with no recorded session is no harness");
+        assert!(anonymous.message.contains("addressed to codex"));
+
+        let claimed = call_tool_json(
+            accept(Some(id.clone()), session_parts("codex-to-agent"))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(claimed["status"], "claimed", "{claimed}");
+        assert_eq!(claimed["handoff"]["to_agent"], "codex");
+        assert_eq!(claimed["handoff"]["accepted_by"], "codex");
+
+        // Control: without `to_agent` any harness takes it.
+        let open = call_tool_json(
+            server
+                .memory_handoff_begin(
+                    Parameters(begin(None)),
+                    OptionalParts(session_parts("codex-to-agent")),
+                )
+                .await
+                .unwrap(),
+        );
+        assert!(open.get("to_agent").is_none());
+        let taken = call_tool_json(
+            accept(None, session_parts("claude-to-agent"))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(taken["status"], "claimed", "{taken}");
     }
 
     /// A requested `handoff_id` that some other caller took must not be

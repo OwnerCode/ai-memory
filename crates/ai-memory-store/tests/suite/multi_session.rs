@@ -6963,9 +6963,14 @@ async fn an_explicit_handoff_from_a_live_session_is_delivered_and_claimed_once()
     };
     let cutoff = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(10);
     let startup = || {
-        store
-            .reader
-            .startup_handoff(ws, proj, Some("/repo".into()), OwnerFilter::Any, cutoff)
+        store.reader.startup_handoff(
+            ws,
+            proj,
+            Some("/repo".into()),
+            OwnerFilter::Any,
+            cutoff,
+            AgentKind::Codex,
+        )
     };
 
     // Control: the busy session's automatic baton is not offered.
