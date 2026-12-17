@@ -10592,8 +10592,41 @@ impl ReaderPool {
         cwd_filter: Option<String>,
         owner_filter: OwnerFilter,
     ) -> StoreResult<Option<Handoff>> {
-        self.open_handoff_for(workspace_id, project_id, cwd_filter, owner_filter, None)
-            .await
+        self.open_handoff_for(
+            workspace_id,
+            project_id,
+            cwd_filter,
+            owner_filter,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::latest_open_handoff`] for a claim by `receiving_agent`: a
+    /// handoff addressed to another harness (`to_agent`) is not a candidate,
+    /// so it neither shadows an unaddressed baton nor gets picked only for the
+    /// claim to refuse it.
+    ///
+    /// # Errors
+    /// Propagates any SQL or pool error.
+    pub async fn latest_open_handoff_for_agent(
+        &self,
+        workspace_id: WorkspaceId,
+        project_id: ProjectId,
+        cwd_filter: Option<String>,
+        owner_filter: OwnerFilter,
+        receiving_agent: AgentKind,
+    ) -> StoreResult<Option<Handoff>> {
+        self.open_handoff_for(
+            workspace_id,
+            project_id,
+            cwd_filter,
+            owner_filter,
+            None,
+            Some(receiving_agent),
+        )
+        .await
     }
 
     /// [`Self::latest_open_handoff`] for automatic delivery to a starting
@@ -10606,7 +10639,8 @@ impl ReaderPool {
     /// gives that session another conversation's context and consumes the
     /// baton its own successor needed. Once the session has been quiet since
     /// `busy_since`, its baton is deliverable again; ended sessions and
-    /// manual handoffs are unaffected.
+    /// manual handoffs are unaffected. A handoff addressed to another harness
+    /// than `receiving_agent` is never a candidate.
     ///
     /// # Errors
     /// Propagates any SQL or pool error.
@@ -10617,6 +10651,7 @@ impl ReaderPool {
         cwd_filter: Option<String>,
         owner_filter: OwnerFilter,
         busy_since: Timestamp,
+        receiving_agent: AgentKind,
     ) -> StoreResult<Option<Handoff>> {
         self.open_handoff_for(
             workspace_id,
@@ -10624,6 +10659,7 @@ impl ReaderPool {
             cwd_filter,
             owner_filter,
             Some(busy_since.as_microsecond()),
+            Some(receiving_agent),
         )
         .await
     }
@@ -10635,6 +10671,7 @@ impl ReaderPool {
         cwd_filter: Option<String>,
         owner_filter: OwnerFilter,
         busy_since: Option<i64>,
+        receiving_agent: Option<AgentKind>,
     ) -> StoreResult<Option<Handoff>> {
         self.with_conn(move |conn| {
             // Ownership belongs in the query, not just in
@@ -10652,13 +10689,19 @@ impl ReaderPool {
             } else {
                 String::new()
             };
+            let agent_index = busy_index + usize::from(busy_since.is_some());
+            let agent_clause = if receiving_agent.is_some() {
+                format!(" AND (to_agent IS NULL OR to_agent = ?{agent_index})")
+            } else {
+                String::new()
+            };
             let sql = format!(
                 "SELECT id, workspace_id, project_id, from_session_id, from_agent, to_agent, \
                         cwd, summary, open_questions, next_steps, files_touched, state, \
                         created_at, accepted_by, accepted_at, accepted_by_session, \
                         owner_user, accepted_by_user, manual \
                  FROM handoffs \
-                 WHERE workspace_id = ?1 AND project_id = ?2 AND state = 'open'{owner_clause}{busy_clause} \
+                 WHERE workspace_id = ?1 AND project_id = ?2 AND state = 'open'{owner_clause}{busy_clause}{agent_clause} \
                  ORDER BY created_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -10669,6 +10712,10 @@ impl ReaderPool {
             }
             if let Some(since) = busy_since.as_ref() {
                 binds.push(since);
+            }
+            let receiving_agent = receiving_agent.map(AgentKind::as_str);
+            if let Some(agent) = receiving_agent.as_ref() {
+                binds.push(agent);
             }
             let rows = stmt.query_map(binds.as_slice(), row_to_handoff)?;
             let mut selected: Option<Handoff> = None;

@@ -335,6 +335,12 @@
       "summary": {
         "type": "string"
       },
+      "to_agent": {
+        "type": [
+          "null",
+          "string"
+        ]
+      },
       "workspace": {
         "type": [
           "null",

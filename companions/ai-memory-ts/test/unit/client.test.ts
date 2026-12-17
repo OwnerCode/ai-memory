@@ -608,6 +608,7 @@ describe("handoffs", () => {
       openQuestions: ["q"],
       filesTouched: ["src/a.ts"],
       shared: true,
+      toAgent: "codex",
     });
     assert.deepEqual(server.lastArgs(), {
       workspace: "demo",
@@ -617,6 +618,7 @@ describe("handoffs", () => {
       open_questions: ["q"],
       files_touched: ["src/a.ts"],
       shared: true,
+      to_agent: "codex",
     });
     assert.equal(begun.handoffId, payloads.HANDOFF_ID);
     assert.equal(begun.truncated, undefined);

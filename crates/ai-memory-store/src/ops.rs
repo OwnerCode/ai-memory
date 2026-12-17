@@ -6921,11 +6921,14 @@ pub(crate) fn accept_handoff_in_transaction(
         OwnerFilter::User(_) => " AND (owner_user IS NULL OR owner_user = ?8)",
         OwnerFilter::Unattributed => " AND owner_user IS NULL",
     };
+    // A handoff addressed to one harness (`to_agent`) is claimable only by
+    // that harness, checked here so the SessionStart claim and an explicit
+    // accept refuse it alike. `?1` is the accepting agent.
     let sql = format!(
         "UPDATE handoffs SET state = 'accepted', accepted_by = ?1, accepted_at = ?2, \
          accepted_by_session = ?3, accepted_by_user = ?4 \
          WHERE id = ?5 AND workspace_id = ?6 AND project_id = ?7 \
-           AND state = 'open'{owner_clause}"
+           AND state = 'open' AND (to_agent IS NULL OR to_agent = ?1){owner_clause}"
     );
     let changed = match owner_filter {
         OwnerFilter::User(user) => tx.execute(

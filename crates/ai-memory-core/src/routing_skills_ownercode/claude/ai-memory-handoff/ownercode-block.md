@@ -7,7 +7,9 @@
   handoff do ai-memory só serve para retomar a sessão. Um relatório para outro developer é a skill
   `oc-handoff`.
 - `memory_handoff_begin` só no Claude e só quando o utilizador pede para guardar o contexto da
-  próxima sessão. Nunca no fim de um turno por iniciativa própria.
+  próxima sessão. Nunca no fim de um turno por iniciativa própria. Se o utilizador disser para que
+  runtime é ("handoff para o Codex"), passar `to_agent` (`codex`, `grok`, `claude-code`): só esse
+  runtime o pode consumir. Sem isso, fica para qualquer um.
 - `memory_handoff_accept` consome o handoff (uso único): só no Claude, para retomar a pedido.
   O Codex, o Cursor, o Grok e os workers do Onetho/Alethe não criam, não aceitam nem cancelam
   handoffs; podem listá-los (`memory_handoff_list`).
