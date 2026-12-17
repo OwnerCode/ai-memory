@@ -2573,11 +2573,20 @@ fn grok_upsert_mcp_server(
     let base_url = args.server_url.as_deref().unwrap_or(DEFAULT_MCP_URL);
     server["url"] = value(flavored_url_for(args, base_url));
     server["enabled"] = value(true);
+    let mut headers = Table::new();
     if let Some(b) = bearer_header_value(args.auth_token.as_deref()) {
-        let mut headers = Table::new();
         headers["Authorization"] = value(b);
-        server["headers"] = Item::Table(headers);
     }
+    // Grok sends its documented `{{session_id}}` header template literally on
+    // the first connection, but expands `${VAR}` from its launcher's
+    // environment, where `ai-memory run grok` publishes the session it
+    // selected. Launched any other way the variable is unset, and the server
+    // reads the unexpanded value as no session: a static client, as before.
+    headers["X-Memory-Actor-Session-Id"] = value(format!(
+        "${{{}}}",
+        crate::commands::run::HARNESS_SESSION_ENV
+    ));
+    server["headers"] = Item::Table(headers);
 
     upsert_toml_mcp_server(doc, &args.name, server);
     Ok(())
@@ -2754,6 +2763,8 @@ fn render_grok(args: &InstallMcpArgs) -> Result<String> {
          # for lifecycle capture. Grok ignores SessionStart stdout; the\n\
          # first PostToolUse injects the handoff, and --apply also writes\n\
          # the first-turn memory_handoff_list rule under $GROK_HOME/rules.\n\
+         # Launch with `ai-memory run grok` so the session header below\n\
+         # names the session from the first connection.\n\
          #\n\
          # CLI alternative:\n\
          #   grok mcp add --transport http {name} {url}\n\
@@ -6640,6 +6651,14 @@ mod tests {
         assert!(
             out.contains("Authorization = \"Bearer test-token-deadbeef\""),
             "expected Authorization header, got:\n{out}"
+        );
+        assert!(
+            out.contains("X-Memory-Actor-Session-Id = \"${AI_MEMORY_HARNESS_SESSION_ID}\""),
+            "expected the env-expanded session header, got:\n{out}"
+        );
+        assert!(
+            !out.contains("{{session_id}}"),
+            "Grok sends that template literally on the first connection; got:\n{out}"
         );
         assert!(
             !out.contains("http_headers"),

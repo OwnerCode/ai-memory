@@ -113,6 +113,15 @@ lifecycle-hook payload. It is not an OIDC/Keycloak login session: the
 provider's JWT `sid` claim identifies an IdP browser/device session and
 must not be used as ai-memory's actor session key.
 
+A header template the client did not fill in (a value containing `{{`, `}}`
+or `$`, such as `{{session_id}}` or an unset `${VAR}`) counts as no header,
+and the next source in the table decides. Grok Build sends its documented
+`{{session_id}}` template literally on the first connection, so every Grok
+session would otherwise share one session key. `install-mcp --client grok`
+writes `${AI_MEMORY_HARNESS_SESSION_ID}` instead, which Grok expands from its
+launcher's environment; `ai-memory run grok` sets that variable to the session
+it launches.
+
 `per_session` reads from `session_id`; `per_actor` reads from both the
 qualified identity and `session_id`. In `per_actor`, a request that has identity but
 no session id can use that user's latest no-session slot instead of the
