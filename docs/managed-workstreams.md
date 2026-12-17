@@ -1024,6 +1024,15 @@ change does not add an atomic disk/SQL seal or change lease/retry policy.
 | GitHub Copilot CLI | generated `--session-id` | `--resume=<id>` | `$COPILOT_HOME/session-state/<uuid>/events.jsonl` (`COPILOT_HOME` defaults to `~/.copilot`) |
 | Gemini CLI | generated `--session-id` | `--resume <id>` | `$GEMINI_CLI_HOME/.gemini/tmp/<project>/chats/session-*.jsonl` (`GEMINI_CLI_HOME` defaults to `$HOME`) |
 
+When the launch selects the native session itself (a generated or explicit
+`--session-id`, or a resume by id), the child also receives
+`AI_MEMORY_HARNESS_SESSION_ID` with that id. A launch that leaves the id to the
+harness, and a passthrough, remove any inherited value instead. Grok's MCP
+entry expands it into `X-Memory-Actor-Session-Id`, because Grok sends its own
+`{{session_id}}` header template literally on the first connection. A `/new`
+or `/resume` inside the Grok TUI switches the session but not the variable, so
+the header keeps naming the session the launch started.
+
 OMP's agent directory is `~/.omp/agent` for the default profile and
 `~/.omp/profiles/<name>/agent` for a named profile. `PI_CONFIG_DIR` changes the
 `.omp` root relative to the user's home. The default profile can also use

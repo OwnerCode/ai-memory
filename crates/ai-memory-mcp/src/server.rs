@@ -2818,7 +2818,8 @@ impl AiMemoryServer {
 
     /// The lifecycle-hook session the caller runs in, when its client says
     /// so: the auth middleware's `ActorContext`, the session-aware bridge's
-    /// `X-Memory-Actor-Session-Id` header, or the native `_meta` session
+    /// `X-Memory-Actor-Session-Id` header (an unfilled template such as Grok's
+    /// `{{session_id}}` counts as none), or the native `_meta` session
     /// OpenCode 2 and Codex send (`crate::native_session`). Never the transport's
     /// `Mcp-Session-Id`, which names an MCP connection and not a session the
     /// hooks recorded.
@@ -2831,7 +2832,7 @@ impl AiMemoryServer {
             .extensions
             .get::<ai_memory_core::ActorContext>()
             .and_then(|c| c.session_id.clone())
-            .or_else(|| request_header(parts, "x-memory-actor-session-id"))
+            .or_else(|| actor_session_header(parts))
             .or_else(|| {
                 parts
                     .extensions
@@ -11094,6 +11095,30 @@ fn request_header(parts: &axum::http::request::Parts, name: &str) -> Option<Stri
         .map(str::to_string)
 }
 
+/// The session a client names in `X-Memory-Actor-Session-Id`, unless the value
+/// is a header template the client never filled in. Grok Build documents
+/// `{{session_id}}` for MCP headers (user guide, "MCP Servers", "Streamable
+/// HTTP with Session ID") but sends it literally until the connection is
+/// remade inside a running session, and an unset `${VAR}` stays as written.
+/// Taken as a session id, either would put every such session in one shared
+/// slot of the active-project map and resolve `"current"` to a session that
+/// does not exist; read as absent, the caller is a static client instead.
+fn actor_session_header(parts: &axum::http::request::Parts) -> Option<String> {
+    request_header(parts, "x-memory-actor-session-id").filter(|value| {
+        let template = unexpanded_header_template(value);
+        if template {
+            tracing::debug!("ignoring an unexpanded X-Memory-Actor-Session-Id template");
+        }
+        !template
+    })
+}
+
+/// `{{name}}`, `${NAME}` or `$NAME` left as written. No harness session id
+/// contains these characters.
+fn unexpanded_header_template(value: &str) -> bool {
+    value.contains("{{") || value.contains("}}") || value.contains('$')
+}
+
 /// Routing-only native identity; never populate authenticated actor extensions
 /// from client metadata. Keep it request-local even on shared MCP transports.
 #[derive(Clone)]
@@ -12878,6 +12903,17 @@ mod tests {
             (None, None, &bare, "transport-session"),
             (None, Some("header-session"), &codex, "header-session"),
             (None, Some("header-session"), &native, "header-session"),
+            // An unfilled header template names no session: the next source
+            // decides, as if the header were absent.
+            (None, Some("{{session_id}}"), &none, "transport-session"),
+            (None, Some("${session_id}"), &none, "transport-session"),
+            (None, Some("$GROK_SESSION_ID"), &none, "transport-session"),
+            (
+                None,
+                Some("${AI_MEMORY_HARNESS_SESSION_ID}"),
+                &codex,
+                "codex-root",
+            ),
             (
                 Some("context-session"),
                 Some("header-session"),
@@ -20508,6 +20544,64 @@ mod tests {
         assert_eq!(
             page["session"]["session_id"],
             SessionId::from_native(transport).to_string()
+        );
+    }
+
+    /// A header template the client never filled in (`{{session_id}}`, an
+    /// unset `${VAR}`) is no session. Every Grok session sends the same
+    /// literal, so honouring it would make one stored session the
+    /// `"current"` of all of them. Refused like a caller without a session,
+    /// even when a session stored under that literal exists; controls: the
+    /// literal still reads as an explicit id, and a filled header reads the
+    /// caller's own session.
+    #[tokio::test]
+    async fn read_current_session_ignores_an_unfilled_header_template() {
+        let (_tmp, store, server, ws, proj) = setup_server().await;
+        let start = now_us() - 3_600_000_000;
+        let real = "grok-session-1";
+        for native in [real, "{{session_id}}", "${AI_MEMORY_HARNESS_SESSION_ID}"] {
+            seed_owned_session(
+                &store,
+                ws,
+                proj,
+                SessionId::from_native(native),
+                "/w/a",
+                Some("alice"),
+                start,
+                false,
+            )
+            .await;
+        }
+        for template in ["{{session_id}}", "${AI_MEMORY_HARNESS_SESSION_ID}"] {
+            let err = current_session_read(&server, parts_with_caller(Some("alice"), template))
+                .await
+                .expect_err("an unfilled template must not resolve to a session");
+            assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert_eq!(err.message, CURRENT_SESSION_UNKNOWN, "{template}");
+
+            let mut args = session_observations_args(None);
+            args.session_id = Some(template.into());
+            let page = server
+                .memory_read_session_observations(
+                    Parameters(args),
+                    OptionalParts(parts_with_caller(Some("alice"), real)),
+                )
+                .await
+                .map(call_tool_json)
+                .unwrap();
+            assert_eq!(
+                page["session"]["session_id"],
+                SessionId::from_native(template).to_string(),
+                "{page}"
+            );
+        }
+        let page = current_session_read(&server, parts_with_caller(Some("alice"), real))
+            .await
+            .unwrap();
+        assert_eq!(
+            page["session"]["session_id"],
+            SessionId::from_native(real).to_string(),
+            "{page}"
         );
     }
 

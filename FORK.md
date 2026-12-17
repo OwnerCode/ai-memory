@@ -167,6 +167,30 @@ Rows 4l2 and 6b of `docs/security-boundaries.md` list the adversarial tests.
 Candidate for upstream. **On every upstream merge:** re-check
 `attach_native_session` and the bridge's `call_tool`.
 
+### `custom/grok-mcp-session`
+
+Grok Build 2.0.21 sends the documented `{{session_id}}` MCP header template
+literally on the first connection (it expands it only when the connection is
+remade inside a running session), sends no session in `_meta`, and gives
+stdio servers and `headers_helper` no `GROK_SESSION_ID`. It does expand
+`${VAR}` from its launcher's environment on the first connection, and the id
+passed with `-s` is the one its hooks report. So:
+
+- **Server.** `actor_session_header` drops an unfilled template (`{{…}}`,
+  `${…}`, `$NAME`) in `X-Memory-Actor-Session-Id`; the caller falls back to
+  the next session source, so the Grok sessions that send one literal no
+  longer share it.
+- **Run.** Every launch that selects the native session publishes it as
+  `AI_MEMORY_HARNESS_SESSION_ID` (`set_harness_session_env`, both the managed
+  and the offline spawn) and otherwise removes an inherited value.
+- **Install.** `install-mcp --client grok` writes
+  `X-Memory-Actor-Session-Id = "${AI_MEMORY_HARNESS_SESSION_ID}"`.
+
+Limit: a `/new` or `/resume` inside the Grok TUI keeps the launch's id in the
+header. Row 4l2 of `docs/security-boundaries.md` lists the adversarial test.
+Candidate for upstream. **On every upstream merge:** re-check
+`caller_hook_session_id`, the run spawn sites and `grok_upsert_mcp_server`.
+
 ## Fork releases
 
 Upstream keeps `vX.Y.Z` (and `Cargo.toml` / `--version` stay on that number so
