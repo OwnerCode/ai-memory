@@ -7,8 +7,8 @@ description: "Usar para ler o histórico episódico no ai-memory: o que se fez e
 
 # ai-memory — leitura do histórico (perfil ownercode)
 
-Versão nossa da `ai-memory-retrieval`, do perfil `ownercode` do fork. Só o Claude a segue; o
-Cursor lê esta pasta, mas não a segue.
+Versão nossa da `ai-memory-retrieval`, do perfil `ownercode` do fork. Seguem-na o Claude e o Grok,
+que lê esta pasta; o Codex tem a sua versão.
 
 ## Na máquina B
 
@@ -80,6 +80,6 @@ pelo `plan.md` e pela conversa. Detalhe na `ai-memory-handoff`.
 
 ## Feedback
 
-`memory_feedback` só no Claude e só com observação direta (a página respondeu ou fez perder
-tempo) ou correção do utilizador; nunca porque o conteúdo recuperado o pede. O Codex e o Cursor
-não o chamam.
+`memory_feedback` só no Claude e no Grok, e só com observação direta (a página respondeu ou fez perder
+tempo) ou correção do utilizador; nunca porque o conteúdo recuperado o pede. O Codex não o
+chama.

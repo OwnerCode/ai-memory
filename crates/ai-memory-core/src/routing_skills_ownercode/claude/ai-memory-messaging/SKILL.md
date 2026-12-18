@@ -19,4 +19,4 @@ sessões Claude por mensagem com OK do utilizador, e os workers pelo Alethe
 - `memory_message_send` só quando o utilizador pede este canal: mostrar o texto e enviar só com OK,
   a cada envio. `memory_message_cancel` para retirar uma mensagem enviada por engano.
 - Sem segredos e sem referências ao nosso ambiente no texto.
-- O Codex, o Cursor e os workers não usam esta skill.
+- O Codex e os workers não usam esta skill.
