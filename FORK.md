@@ -214,6 +214,29 @@ no claim read it, so any harness consumed any baton. Now:
 No migration. Candidate for upstream. **On every upstream merge:** re-check
 `accept_handoff_in_transaction`, `open_handoff_for` and `memory_handoff_accept`.
 
+### `custom/pages-all-runtimes`
+
+Text-only change to the ownercode skill variants, following the operator's
+memory policy: every runtime may now keep work pages, not only Claude's
+session summary.
+
+- **Pages.** Both `ai-memory-durable-pages` variants let the runtime write,
+  patch, delete and restore pages: work notes, pitfalls and procedures under
+  trial in `notes/`, and its own `sessions/<id>.md`. It names each page and the
+  reason in the chat. Rules, decisions and "remember this" still go to the
+  operator's own records; `scope: "profile"`/`"global"`, the curated
+  namespaces (`concepts/`, `decisions/`, `gotchas/`, `_rules/`) and pinning
+  stay off.
+- **Bulk maintenance** (`memory_write_pages_batch`, `memory_consolidate`,
+  `memory_auto_improve`, `memory_forget_sweep`) only on an explicit request;
+  `ai-memory-learning-maintenance` no longer forbids `memory_auto_improve`
+  outright and warns about `require_approval = false` instead.
+- **Handoffs.** The handoff block states that no session claims at start
+  (`claim_on_session_start = false`) and that Codex accepts only on an explicit
+  request with the id. Grok's first-PostToolUse claim goes through the same
+  `GET /handoff`, so that setting covers it too.
+- Cursor mentions removed; Grok follows the Claude variants it reads.
+
 ## Fork releases
 
 Upstream keeps `vX.Y.Z` (and `Cargo.toml` / `--version` stay on that number so

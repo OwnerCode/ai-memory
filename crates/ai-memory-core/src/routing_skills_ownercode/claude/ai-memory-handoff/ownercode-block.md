@@ -10,9 +10,12 @@
   próxima sessão. Nunca no fim de um turno por iniciativa própria. Se o utilizador disser para que
   runtime é ("handoff para o Codex"), passar `to_agent` (`codex`, `grok`, `claude-code`): só esse
   runtime o pode consumir. Sem isso, fica para qualquer um.
-- `memory_handoff_accept` consome o handoff (uso único): só no Claude, para retomar a pedido.
-  O Codex, o Cursor, o Grok e os workers do Onetho/Alethe não criam, não aceitam nem cancelam
-  handoffs; podem listá-los (`memory_handoff_list`).
+- Nenhuma sessão consome um handoff ao arrancar, em nenhum runtime
+  (`[handoff] claim_on_session_start = false`): o arranque só avisa que há um pendente.
+- `memory_handoff_accept` consome o handoff (uso único): no Claude, para retomar a pedido; no
+  Codex, só a pedido explícito do utilizador e com o `handoff_id`. O Codex nunca cria nem cancela.
+  O Grok e os workers do Onetho/Alethe não criam, não aceitam nem cancelam handoffs. Todos podem
+  listá-los (`memory_handoff_list`).
 - Depois de uma compactação, a âncora e as observações só existem se o checkout tiver marker (a
   captura está em allowlist). Com marker, seguir a âncora ou `memory_read_session_observations`
   como acima. Sem marker, re-situar pelo README da task, pelo `plan.md` e pela conversa.

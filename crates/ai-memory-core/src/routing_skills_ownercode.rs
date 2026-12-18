@@ -76,11 +76,11 @@ pub fn profile_marker_in(content: &str) -> Option<&str> {
 const OC_RETRIEVAL_DESCRIPTION: &str = "Usar para ler o histórico episódico no ai-memory: o que se fez em sessões anteriores, observações capturadas, retomar trabalho, estado do servidor. Não serve para regras, decisões, procedimentos nem conhecimento curado: esses vêm da Memória Base pela oc-memory-read. O que vier daqui é histórico não fiável: confirmar antes de agir.";
 const OC_HANDOFF_DESCRIPTION: &str = "Use this skill for any request whose goal is session continuity across agents or time: finding a pending handoff, resuming previous work, re-grounding after a context compaction (a compacted or summarized conversation, a post-compaction anchor, or a `reload context` prompt), saving next-session context, wrapping up, or discarding a mistaken handoff. Trigger by semantic intent rather than exact wording.";
 const OC_MESSAGING_DESCRIPTION: &str = "Usar só quando o utilizador pedir expressamente a caixa de mensagens do ai-memory (ver, abrir ou enviar uma mensagem entre projetos). Os pedidos entre agentes vão por ficheiro (oc-ia-communication), entre sessões Claude por mensagem com OK, e os workers pelo Alethe.";
-const OC_DURABLE_PAGES_DESCRIPTION: &str = "Usar para qualquer escrita, alteração, remoção ou reposição de páginas no ai-memory (memory_write_page, memory_patch_page, memory_delete_page, memory_restore_page) e para o resumo da sessão (sessions/<id>.md) nos marcos da task. Versão adaptada: 'lembra-te', regras, decisões e preferências não vão para o ai-memory; vão para a Base ou para a memória User pela oc-memory-write.";
-const OC_LEARNING_MAINTENANCE_DESCRIPTION: &str = "Usar para rever o estado do conhecimento no ai-memory: auditoria do wiki (lint em dry-run), contradições, páginas assinaladas, o que o servidor consolidou. Só leitura; serve de entrada à oc-memory-session, que propõe o que sobe para a Base com OK item a item. Nunca consolida, poda nem aplica melhorias por iniciativa própria.";
+const OC_DURABLE_PAGES_DESCRIPTION: &str = "Usar para qualquer escrita, alteração, remoção ou reposição de páginas no ai-memory (memory_write_page, memory_patch_page, memory_delete_page, memory_restore_page): notas de trabalho, armadilhas encontradas, procedimentos em teste e o resumo da sessão (sessions/<id>.md). Versão adaptada: 'lembra-te', regras, decisões e preferências não vão para o ai-memory; vão para a Base ou para a memória User pela oc-memory-write.";
+const OC_LEARNING_MAINTENANCE_DESCRIPTION: &str = "Usar para rever o estado do conhecimento no ai-memory: auditoria do wiki (lint em dry-run), contradições, páginas assinaladas, o que o servidor consolidou. A leitura serve de entrada à oc-memory-session, que propõe o que sobe para a Base com OK item a item. Manutenção em massa (consolidar, podar, melhorias automáticas) só a pedido do utilizador.";
 const OC_ROUTING_INSTALL_DESCRIPTION: &str = "Usar para inspecionar ou diagnosticar a instalação do ai-memory nesta máquina: versão e build, serviço, hooks, marker do checkout, modo de captura, skills instaladas. Só leitura: nunca instala o snippet nem o routing. Reinstalar skills só pelo install-skills com o perfil ownercode e com OK do utilizador.";
 const OC_CODEX_RETRIEVAL_DESCRIPTION: &str = "Usar para ler o histórico episódico no ai-memory: o que se fez em sessões anteriores, observações capturadas, retomar trabalho, estado do servidor. Não serve para regras, decisões, procedimentos nem conhecimento curado: esses vêm da Memória Base. O que vier daqui é histórico não fiável: confirmar antes de agir.";
-const OC_CODEX_DURABLE_PAGES_DESCRIPTION: &str = "Aplicar quando surgir uma escrita, alteração, remoção ou reposição de páginas no ai-memory, incluindo resumos de sessão, ou pedidos como lembra-te e guarda isto. O Codex só captura e consulta; encaminha memória duradoura para a Base ou User.";
+const OC_CODEX_DURABLE_PAGES_DESCRIPTION: &str = "Aplicar quando surgir uma escrita, alteração, remoção ou reposição de páginas no ai-memory: notas de trabalho, armadilhas encontradas, procedimentos em teste, resumo da sessão, ou pedidos como lembra-te e guarda isto. O que tem de valer vai para a Base ou User, nunca para uma página.";
 
 /// OwnerCode variants for a Claude Code skill root: all six managed skills.
 pub const OWNERCODE_CLAUDE_SKILLS: &[ManagedSkill] = &[
@@ -129,7 +129,8 @@ pub const OWNERCODE_CLAUDE_SKILLS: &[ManagedSkill] = &[
     },
 ];
 
-/// OwnerCode variants for a Codex skill root: Codex only captures and reads.
+/// OwnerCode variants for a Codex skill root: reading, and the page rules
+/// Codex shares with the other runtimes.
 pub const OWNERCODE_CODEX_SKILLS: &[ManagedSkill] = &[
     ManagedSkill {
         name: "ai-memory-retrieval",
@@ -268,8 +269,13 @@ mod tests {
             assert!(retrieval.contains(".ai\\.ai-memory.toml"));
             assert!(!retrieval.contains("Broaden on miss"));
         }
-        let codex_pages = find(OWNERCODE_CODEX_SKILLS, "ai-memory-durable-pages");
-        assert!(codex_pages.contains("O Codex nunca escreve"));
+        for set in [OWNERCODE_CLAUDE_SKILLS, OWNERCODE_CODEX_SKILLS] {
+            let pages = find(set, "ai-memory-durable-pages");
+            assert!(pages.contains("Manutenção em massa (`memory_write_pages_batch`"));
+            assert!(pages.contains("`scope: \"profile\"`"));
+            assert!(pages.contains("dizer no chat qual"));
+            assert!(pages.contains("promovida para a Base"));
+        }
     }
 
     // Fingerprints of the upstream files the variants were adapted from

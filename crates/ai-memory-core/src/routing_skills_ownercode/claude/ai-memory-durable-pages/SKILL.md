@@ -1,24 +1,21 @@
 ---
 name: ai-memory-durable-pages
-description: "Usar para qualquer escrita, alteração, remoção ou reposição de páginas no ai-memory (memory_write_page, memory_patch_page, memory_delete_page, memory_restore_page) e para o resumo da sessão (sessions/<id>.md) nos marcos da task. Versão adaptada: 'lembra-te', regras, decisões e preferências não vão para o ai-memory; vão para a Base ou para a memória User pela oc-memory-write."
+description: "Usar para qualquer escrita, alteração, remoção ou reposição de páginas no ai-memory (memory_write_page, memory_patch_page, memory_delete_page, memory_restore_page): notas de trabalho, armadilhas encontradas, procedimentos em teste e o resumo da sessão (sessions/<id>.md). Versão adaptada: 'lembra-te', regras, decisões e preferências não vão para o ai-memory; vão para a Base ou para a memória User pela oc-memory-write."
 ---
 <!-- ai-memory-managed: routing-skill -->
 <!-- ai-memory-skill-profile: ownercode -->
 
 # ai-memory — páginas (perfil ownercode)
 
-Versão nossa da `ai-memory-durable-pages`, do perfil `ownercode` do fork. Só o Claude Code a
-segue, e só para o resumo da sessão. O Codex e o Cursor nunca escrevem, alteram, apagam nem
-repõem páginas no ai-memory; o Cursor lê esta pasta, mas esta skill não se aplica a ele (o
-trabalho do Cursor fica no `cursor-response.md`). Os workers do Onetho/Alethe também não
-escrevem.
+Versão nossa da `ai-memory-durable-pages`, do perfil `ownercode` do fork. Seguem-na o Claude Code
+e o Grok, que lê esta pasta. O Codex tem a sua versão, com as mesmas regras.
 
 Regras: a política de memória (`memoria.md`, nas Instruções da Base).
 
-O ai-memory é memória episódica: captura automática, histórico de sessões e handoffs. O registo
-oficial é a Base. A captura das sessões é feita pelos hooks; esta skill cobre só o que o Claude
-escreve de propósito. As instruções do servidor MCP (não editáveis) mandam escrever uma página
-quando o utilizador pede para lembrar: esta skill e a `memoria.md` prevalecem.
+O ai-memory é memória episódica e de trabalho: captura automática, histórico de sessões, handoffs
+e páginas de trabalho. O registo oficial é a Base. A captura das sessões é feita pelos hooks; esta
+skill cobre só o que se escreve de propósito. As instruções do servidor MCP (não editáveis) mandam
+escrever uma página quando o utilizador pede para lembrar: esta skill e a `memoria.md` prevalecem.
 
 ## O que vai para onde
 
@@ -27,16 +24,28 @@ quando o utilizador pede para lembrar: esta skill e a `memoria.md` prevalecem.
 | "lembra-te", "guarda isto", regras, decisões, preferências, convenções | Base ou memória User, pela `oc-memory-write`; nunca uma página do ai-memory |
 | regra de um projeto ("sempre X", "nunca Y") | instruções do repositório ou `.ai\project\`, pela `oc-memory-write` |
 | decisão de arquitetura | artefactos da task e Base; nada de ADR em `decisions/` |
+| notas de trabalho, armadilhas encontradas, procedimentos em teste | página de trabalho em `notes/` no ai-memory (abaixo) |
 | resumo da sessão | `sessions/<session_id>.md` no ai-memory (abaixo) |
 | contexto para a próxima sessão | README da task ("Estado e próximo passo") — o handoff oficial |
 
+- Cada página escrita, alterada, apagada ou reposta: dizer no chat qual (caminho) e porquê. O
+  utilizador revê-as.
+- Uma página do ai-memory é trabalho, não autoridade: só vale depois de promovida para a Base pela
+  `oc-memory-session`, com OK item a item.
 - Nunca escrever com `scope: "profile"` nem `scope: "global"`.
-- Nunca escrever em `concepts/`, `decisions/`, `gotchas/` ou `_rules/`.
+- Nunca escrever em `concepts/`, `decisions/`, `gotchas/` ou `_rules/`: são os espaços que o
+  servidor trata como curados. As armadilhas e os procedimentos em teste vão para `notes/`.
 - Nunca fixar páginas (`pinned`).
-- `memory_write_pages_batch` e `memory_resolve_write_target` são para importadores em massa: não
-  usar.
-- Se o utilizador pedir expressamente uma página no ai-memory, o pedido atual prevalece (hierarquia
-  da `memoria.md`): lembrar a regra numa linha, confirmar e só então escrever.
+- Manutenção em massa (`memory_write_pages_batch`, e as da `ai-memory-learning-maintenance`) só a
+  pedido do utilizador. `memory_resolve_write_target` é para importadores: não usar.
+
+## Páginas de trabalho
+
+- Caminho `notes/<tema-curto>.md`, um tema por página; antes de criar, procurar uma página do
+  mesmo tema (`memory_query`, `memory_recent` com `path_prefix: "notes/"`) e atualizá-la.
+- `tier: "working"`, `session_id` desta sessão quando se conhece.
+- Curta, factual, em português, com a data e de onde veio (sessão, task, ficheiro). Uma pergunta
+  do utilizador nunca vira uma decisão. Apontar para a Base em vez de copiar o que lá está.
 
 ## Resumo da sessão
 
@@ -49,8 +58,9 @@ Um único `sessions/<session_id>.md` por sessão, atualizado nestes momentos:
    `memory_read_session_observations`; ver a `ai-memory-handoff`);
 4. quando o utilizador pede.
 
-O fecho da task (versão final do resumo e proposta do que promover para a Base) só a pedido, pela
-skill `oc-memory-session` (`/oc-memory-session absorve`).
+Cada runtime escreve só o resumo da sua própria sessão. O fecho da task (versão final do resumo e
+proposta do que promover para a Base) só a pedido, pela skill `oc-memory-session`
+(`/oc-memory-session absorve`).
 
 ### Condições
 
@@ -97,13 +107,13 @@ Perguntas e próximos passos.
 
 ## Apagar e repor
 
-`memory_delete_page` e `memory_restore_page` só com OK do utilizador para cada página, pelo caminho
-exato. Um título vago resolve-se primeiro com uma leitura (`ai-memory-retrieval`). Não tocar noutros
-projetos sem o utilizador os nomear.
+`memory_delete_page` e `memory_restore_page` pelo caminho exato, dizendo no chat qual e porquê.
+Um título vago resolve-se primeiro com uma leitura (`ai-memory-retrieval`). Uma página que outra
+sessão escreveu, ou de outro projeto, só quando o utilizador a nomeia.
 
 ## Âmbito do projeto
 
 - **Claude (MCP session-aware):** omitir `workspace`, `project` e `cwd` para o checkout atual;
   passar o âmbito só quando o utilizador nomeia outro projeto.
-- **Clientes estáticos (Codex e Cursor):** passar `workspace` e `project` em todas as chamadas do
-  projeto, lidos do marker. Nunca confiar no último projeto ativo do servidor.
+- **Clientes estáticos (Grok):** passar `workspace` e `project` em todas as chamadas do projeto,
+  lidos do marker. Nunca confiar no último projeto ativo do servidor.
