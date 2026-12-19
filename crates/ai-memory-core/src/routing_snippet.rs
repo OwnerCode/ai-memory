@@ -34,7 +34,8 @@ for cross-session continuity.
 
 **Choose project scope from the MCP client's identity support.**
 
-- **Session-aware MCP clients** that forward the real lifecycle-hook session id
+- **Session-aware MCP clients** (including Claude Code, Codex and Grok Build
+  with ai-memory hooks installed) that forward the real lifecycle-hook session id
   on every request should use automatic current-project routing. Omit `workspace`,
   `project`, and `cwd` for the current repository; pass explicit scope only when
   the user names a different project.
@@ -193,7 +194,7 @@ This project uses [ai-memory](https://github.com/akitaonrails/ai-memory) for cro
 
 ### Scope
 
-- **Session-aware clients**: omit `workspace`, `project`, and `cwd` for this project; pass explicit scope only when the user names a different project.
+- **Session-aware clients** (Claude Code, Codex and Grok Build with ai-memory hooks among them): omit `workspace`, `project`, and `cwd` for this project; pass explicit scope only when the user names a different project.
 - **Static clients**: pass `workspace` and `project` together on every project-scoped call — from the nearest `.ai-memory.toml`, else the normalized `upstream` then `origin` path without its host (`github.com/acme/api` → `acme-api`), else the folder basename.
 - `global=true` and `scope: "global"` omit `workspace` and `project`.
 

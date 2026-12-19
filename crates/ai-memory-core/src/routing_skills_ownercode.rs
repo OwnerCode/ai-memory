@@ -285,16 +285,16 @@ mod tests {
     }
 
     // Fingerprints of the upstream files the variants were adapted from
-    // (v3.7.4). When an upstream merge changes one, this fails: review the
+    // (v3.7.4, plus the fork's own scope sentence). When an upstream merge changes one, this fails: review the
     // upstream diff, carry what applies into the variant, then update the pin.
     #[test]
     fn upstream_sources_have_not_moved_since_the_variants_were_reviewed() {
         const REVIEWED: &[(&str, u64)] = &[
-            ("ai-memory-retrieval", 0x0c97_1847_cb3b_5f08),
-            ("ai-memory-handoff", 0xf1e5_9cbe_ed4e_5632),
-            ("ai-memory-messaging", 0x10c3_292b_f6ba_7839),
-            ("ai-memory-durable-pages", 0xe6b2_ca0f_a918_9887),
-            ("ai-memory-learning-maintenance", 0x531d_c195_10e2_c01c),
+            ("ai-memory-retrieval", 0x75db_b98a_3f99_4d36),
+            ("ai-memory-handoff", 0xe376_a203_65cc_f528),
+            ("ai-memory-messaging", 0x46ed_410a_48f7_5d7d),
+            ("ai-memory-durable-pages", 0xe629_a13c_61de_ad49),
+            ("ai-memory-learning-maintenance", 0x9790_0e3d_7c01_7f0a),
             ("ai-memory-routing-install", 0xe284_7454_1115_3e27),
         ];
         fn fnv1a(bytes: &[u8]) -> u64 {

@@ -124,8 +124,11 @@ tool's input, is covered by the native `pre-tool-use` hook: it adds the live
 session id to each ai-memory call as the reserved argument
 `_ai_memory_session_id`, and the server removes it before the tool runs. It
 ranks below the header and the `_meta` session, because a model can write an
-argument too. Grok Build uses it today; no launcher or MCP header is needed, and
-the id stays right after a `/new` or `/resume`.
+argument too. Grok Build and Claude Code use it; no launcher or MCP header is
+needed, and the id stays right after a `/new`, `/clear` or `/resume`. Claude
+Code's session-aware bridge sends the id it was launched with as the header,
+which wins and goes stale when the session changes: pair the hook with
+`mcp-bridge --no-session-id`.
 
 `per_session` reads from `session_id`; `per_actor` reads from both the
 qualified identity and `session_id`. In `per_actor`, a request that has identity but

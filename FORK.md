@@ -131,8 +131,9 @@ upstream behaviour everywhere.
   the config), `default_tools_approval_mode = "approve"`, and the write tools
   in `disabled_tools` (`CODEX_DISABLED_TOOLS`). The entry is edited in place:
   keys already right are not rewritten, `disabled_tools` only gains entries,
-  unmanaged keys stay, and the HTTP keys are dropped. Claude Code and Cursor
-  already get the bridge entries the profile wants from the upstream code.
+  unmanaged keys stay, and the HTTP keys are dropped. Claude Code gets the same
+  session-less bridge (`custom/hook-session-argument`); Cursor already gets the
+  entry the profile wants from the upstream code.
 - **Claude Code.** After the hooks, `install-hooks` keeps the three
   `permissions.deny` entries of `CLAUDE_DENY`, adding only the missing ones.
 - **Capture.** A fresh install (no `<data_dir>/capture-mode`) captures in
@@ -190,10 +191,20 @@ answers with the same input plus `_ai_memory_session_id`.
   harness.
 - **Hook.** `session_tool_input_reply` rewrites only ai-memory tools, never a
   truncated input, and carries no permission decision. Adding a harness is one
-  arm in `names_session_through_tool_input`; today it lists Grok. Claude Code
-  and Codex keep the routes they have.
+  arm in `names_session_through_tool_input`; it lists Grok and Claude Code.
+  Codex already names its session in `_meta` on every call.
+- **Claude Code.** A stdio server keeps the `CLAUDE_CODE_SESSION_ID` it was
+  launched with, so after `/clear` or `/resume` the session-aware bridge named
+  a session that had ended (wrong `current`, wrong handoff source). Under the
+  profile `install-mcp` now writes the session-less bridge, like Codex's, and
+  `setup` and the autowire replace the older entry instead of keeping it.
+  Open sessions keep their old bridge until they are restarted.
+- **Texts.** The server instructions, the snippet and the skills name Claude
+  Code, Codex and Grok Build as clients that omit `workspace` and `project`:
+  Grok followed the static-client rule and guessed the names.
 
-It works however Grok is opened, and after `/new` and `/resume`. Candidate for
+It works however the harness is opened, and after `/new`, `/clear` and
+`/resume`. Candidate for
 upstream. **On every upstream merge:** re-check `call_tool`,
 `caller_hook_session_id` and the hook's reply paths.
 

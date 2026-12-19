@@ -597,11 +597,12 @@ pub(crate) fn ensure_wired_with_env(
             // silently disabling per_session for their MCP calls. Preserve it, in
             // the file this launch would write.
             Some(args)
-                if install_mcp::existing_entry_is_session_aware(
-                    args.client,
-                    args.config_file.as_deref(),
-                    &args.name,
-                ) =>
+                if config.skills_profile.is_none()
+                    && install_mcp::existing_entry_is_session_aware(
+                        args.client,
+                        args.config_file.as_deref(),
+                        &args.name,
+                    ) =>
             {
                 eprintln!(
                     "{}",

@@ -27,7 +27,8 @@ Compose the `body` as a complete, standalone prompt: state the goal, the constra
 
 Choose scope from the MCP client's identity support:
 
-- **Session-aware MCP clients** that forward the real lifecycle-hook session id on every request should use automatic current-project routing. Omit `workspace`, `project`, and `cwd` for the current repository; pass explicit scope only when the user names a different project. The RECIPIENT (`to_workspace` + `to_project`) is always named explicitly, since it is by definition another project.
+- **Session-aware MCP clients** (including Claude Code, Codex and Grok Build
+  with ai-memory hooks installed) that forward the real lifecycle-hook session id on every request should use automatic current-project routing. Omit `workspace`, `project`, and `cwd` for the current repository; pass explicit scope only when the user names a different project. The RECIPIENT (`to_workspace` + `to_project`) is always named explicitly, since it is by definition another project.
 - **Static MCP clients** (including clients with lifecycle hooks but no bridge connecting that hook session id to MCP requests) must pass `workspace` and `project` together on every project-scoped call, including requests about this project, here, or our work. Read the exact names from the nearest `.ai-memory.toml` when it declares both. Without a marker override, derive the project from normalized `upstream`, then `origin`, using the full repository path without its host (`github.com/acme/api` → `acme-api`); use the folder basename only when no valid remote exists. Never rely on the server's last active project.
 
 For messaging, the names to pass are the ones the SessionStart inbox notice or the project briefing's `scope` field gives: they are the server's own names for the inbox, while a folder- or remote-derived guess may name a project the server does not have. Never pop, cancel, or send without an explicit scope unless your client is session-aware.
