@@ -231,18 +231,33 @@ fn ensure_supported_install(exe: &Path) -> Result<()> {
 }
 
 fn skip_when_current(i18n: &ai_memory_core::i18n::Localizer, tag: &str, force: bool) -> bool {
-    let current = env!("CARGO_PKG_VERSION");
-    if !force && versions_match(tag, current) {
+    let base = env!("CARGO_PKG_VERSION");
+    let release = super::capabilities::release();
+    if !force && is_current(tag, base, release) {
+        let current = match release {
+            Some(release) => format!("{release}, base {base}"),
+            None => base.to_string(),
+        };
         println!(
             "{}",
             i18n.format(
                 "cli-upgrade-already-up-to-date-current",
-                &[("value0", current.to_string())]
+                &[("value0", current)]
             )
         );
         return true;
     }
     false
+}
+
+/// Whether `tag` is what this binary already is. Every fork release keeps
+/// upstream's version number, so one is told apart by its own tag; a binary
+/// built outside a release has only the number.
+fn is_current(tag: &str, base: &str, release: Option<&str>) -> bool {
+    match release {
+        Some(release) => tag.trim() == release,
+        None => versions_match(tag, base),
+    }
 }
 
 async fn download_and_extract_release(
@@ -535,6 +550,9 @@ fn release_asset_name_for(os: &str, arch: &str) -> Option<&'static str> {
     }
 }
 
+/// How this fork's release tags start (`oc-v1.2.0`).
+const FORK_TAG_PREFIX: &str = "oc-v";
+
 fn versions_match(tag: &str, current: &str) -> bool {
     normalize_version(tag) == normalize_version(current)
 }
@@ -558,11 +576,13 @@ fn normalize_pinned_tag(pinned: &str) -> Result<String> {
     if tag.is_empty() {
         bail!("--version must be a non-empty release tag (e.g. v2.3.2)");
     }
-    Ok(if tag.starts_with('v') {
-        tag.to_string()
-    } else {
-        format!("v{tag}")
-    })
+    Ok(
+        if tag.starts_with('v') || tag.starts_with(FORK_TAG_PREFIX) {
+            tag.to_string()
+        } else {
+            format!("v{tag}")
+        },
+    )
 }
 
 async fn fetch_github_latest_tag(fetcher: &ReqwestFetcher) -> Result<String> {
@@ -2203,6 +2223,27 @@ mod tests {
         assert!(versions_match("v2.3.2", "2.3.2"));
         assert!(versions_match("2.3.2", "v2.3.2"));
         assert!(!versions_match("v2.3.2", "2.3.1"));
+    }
+
+    /// A fork release is current only for its own tag: the version number is
+    /// the same in all of them. An unreleased build never matches one.
+    #[test]
+    fn a_fork_release_is_current_only_for_its_own_tag() {
+        assert!(is_current("oc-v1.2.0", "3.7.4", Some("oc-v1.2.0")));
+        assert!(is_current(" oc-v1.2.0\n", "3.7.4", Some("oc-v1.2.0")));
+        assert!(!is_current("oc-v1.2.1", "3.7.4", Some("oc-v1.2.0")));
+        assert!(!is_current("v3.7.4", "3.7.4", Some("oc-v1.2.0")));
+        assert!(!is_current("oc-v1.2.0", "3.7.4", None));
+        assert!(is_current("v3.7.4", "3.7.4", None));
+    }
+
+    #[test]
+    fn a_pinned_fork_tag_is_kept_as_written() -> Result<()> {
+        assert_eq!(normalize_pinned_tag("oc-v1.2.0")?, "oc-v1.2.0");
+        assert_eq!(normalize_pinned_tag(" oc-v1.2.0 ")?, "oc-v1.2.0");
+        assert_eq!(normalize_pinned_tag("2.3.2")?, "v2.3.2");
+        assert_eq!(normalize_pinned_tag("v2.3.2")?, "v2.3.2");
+        Ok(())
     }
 
     #[test]

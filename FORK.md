@@ -302,6 +302,21 @@ three; drop each one once it is fixed there.
 
 systemd and launchd units still need a manual restart.
 
+### `custom/fork-release-tag`
+
+Every fork release keeps upstream's version number, so the binary now carries
+its own release tag. The release workflow passes it at compile time
+(`AI_MEMORY_FORK_RELEASE`); a local build has none.
+
+- `ai-memory --version` prints both: `ai-memory 3.7.4 (ownercode oc-v1.2.0)`,
+  or `(ownercode, unreleased build)` for a local build.
+- `ai-memory capabilities` adds `release` (`null` for a local build) and
+  `base_version`.
+- `ai-memory upgrade` compares the published tag with the binary's own: equal
+  means "already up to date", anything else installs. A local build always
+  installs. `--force` still reinstalls.
+- `--version oc-v1.1.0` is taken as written (it used to become `voc-v1.1.0`).
+
 ## Fork releases
 
 Upstream keeps `vX.Y.Z` (and `Cargo.toml` / `--version` stay on that number so
@@ -355,15 +370,16 @@ Akita API.
 **Phase 1 proven** (2026-12-16): Release `oc-v1.0.0`, Pages mirror live,
 `ai-memory upgrade --force` installed the fork zip (`build: ownercode`).
 
-Until Phase 2 teaches `normalize_pinned_tag` about `oc-v…`, do **not** pass
-`--version oc-v1.0.0` — the client rewrites it to `voc-v1.0.0` and 404s.
-Use latest/tag instead:
+From the first release built with `custom/fork-release-tag` on:
 
 ```bash
-ai-memory upgrade --force
-# or, when latest/tag is ahead of what you have:
-ai-memory upgrade
+ai-memory upgrade                      # installs only when latest/tag differs
+ai-memory upgrade --version oc-v1.1.0  # a release still on the mirror
+ai-memory upgrade --force              # reinstall the current one
 ```
+
+Releases up to `oc-v1.1.1` carry no tag: their `upgrade` always reinstalls,
+and `--version oc-v…` 404s there (it is rewritten to `voc-v…`).
 
 Upstream `release.yml` stays untouched and still only fires on `v*.*.*`.
 
@@ -372,12 +388,7 @@ Upstream `release.yml` stays untouched and still only fires on `v*.*.*`.
 Phase 1 (mirror + Pages + `release_base_url` + a successful
 `ai-memory upgrade --force` from that mirror) is done. Remaining:
 
-1. **Upgrade knows `oc-v…` (ownercode profile).** Accept pinned tags without
-   rewriting them to `v…` (`oc-v1.0.0` must not become `voc-v1.0.0`); compare
-   “already up to date?” to the installed fork release (not only
-   `CARGO_PKG_VERSION` / upstream `3.7.4`); optionally record the fork tag in
-   `capabilities` next to `build: ownercode`. Goal: `ai-memory upgrade` with
-   no `--force` when `latest/tag` advances, and `--version oc-v…` works.
+1. **Upgrade knows `oc-v…`.** Done: `custom/fork-release-tag`.
 2. **GitHub latest without Akita.** If `release_base_url` is ever a
    `github.com/OwnerCode/…` URL, resolve latest from OwnerCode (today any
    `github.com` base still calls `akitaonrails/ai-memory`). Prefer keeping the
