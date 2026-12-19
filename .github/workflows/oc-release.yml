@@ -84,8 +84,18 @@ jobs:
           shared-key: oc-release-windows
           save-if: false
 
+      # The binary carries its own tag: every fork release keeps upstream's
+      # version number, and `upgrade` compares tags.
       - name: Build release binary
+        env:
+          AI_MEMORY_FORK_RELEASE: ${{ needs.validate.outputs.tag }}
         run: cargo build --locked --release -p ai-memory-cli
+
+      - name: Check the binary names its release
+        shell: bash
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: ./target/release/ai-memory.exe --version | grep -F -- " $TAG)"
 
       - name: Create release zip
         shell: pwsh

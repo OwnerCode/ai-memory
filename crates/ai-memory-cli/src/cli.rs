@@ -127,7 +127,7 @@ fn run_value_flags() -> Vec<String> {
 
 /// Top-level CLI for the `ai-memory` binary.
 #[derive(Debug, Parser)]
-#[command(name = "ai-memory", version, about, long_about = None)]
+#[command(name = "ai-memory", version = crate::commands::capabilities::version(), about, long_about = None)]
 pub struct Cli {
     /// Language for human output (en or pt-BR).
     #[arg(long, global = true)]
