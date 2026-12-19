@@ -191,11 +191,15 @@ answers with the same input plus `_ai_memory_session_id`.
   harness.
 - **Hook.** `session_tool_input_reply` rewrites only ai-memory tools, never a
   truncated input, and carries no permission decision. Adding a harness is one
-  arm in `names_session_through_tool_input`; it lists Grok and Claude Code.
+  arm in `names_session_through_tool_input`; it lists Grok only.
   Codex already names its session in `_meta` on every call.
 - **Claude Code.** A stdio server keeps the `CLAUDE_CODE_SESSION_ID` it was
   launched with, so after `/clear` or `/resume` the session-aware bridge named
-  a session that had ended (wrong `current`, wrong handoff source). Under the
+  a session that had ended (wrong `current`, wrong handoff source). Rewriting the
+  call, as for Grok, made auto mode refuse every ai-memory call. The hook
+  records `tool_use_id` -> session in `hook-state/claude-calls` instead, and the
+  bridge looks up the same id (`claudecode/toolUseId` in `_meta`) and sends
+  `ai-memory/sessionID` (`commands/claude_call_session.rs`). Under the
   profile `install-mcp` now writes the session-less bridge, like Codex's, and
   `setup` and the autowire replace the older entry instead of keeping it.
   Open sessions keep their old bridge until they are restarted.

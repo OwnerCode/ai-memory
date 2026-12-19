@@ -26,6 +26,8 @@
 //!   and only those keys of it: the id comes with each call, so it is never
 //!   inherited from the environment, and several threads sharing one bridge
 //!   each keep their own session. The session-aware header outranks it.
+//!   Claude Code names only the call there, and its hook leaves the session
+//!   for the bridge to look up (`super::claude_call_session`).
 //!
 //!   A static client can still omit the scope, and then lands wherever the
 //!   server's fallback points (#1979). So when its launch directory resolves
@@ -105,6 +107,9 @@ struct SessionAwareBridge {
     /// Local tool-profile gate (`Full` by default; `Core` refuses non-core
     /// tools even if connected to an older upstream server).
     tool_profile: ai_memory_mcp::McpToolProfile,
+    /// Where the Claude Code hook leaves the session of each call
+    /// ([`super::claude_call_session`]).
+    data_dir: PathBuf,
 }
 
 /// The launch directory's project and the tools it is filled into (#1979).
@@ -229,7 +234,13 @@ impl ServerHandler for SessionAwareBridge {
     ) -> Result<CallToolResponse, McpError> {
         // rmcp moved the client's `_meta` into `context`; hand the server back
         // the native session it names (OpenCode 2, Codex), and only that.
-        if let Some(meta) = ai_memory_mcp::native_session::forwardable(&context.meta) {
+        // Claude Code names only the call there; its hook recorded the session.
+        use ai_memory_mcp::native_session;
+        let recorded = native_session::claude_call_id(&context.meta)
+            .and_then(|call| super::claude_call_session::take(&self.data_dir, call));
+        if let Some(meta) = native_session::forwardable(&context.meta)
+            .or_else(|| recorded.map(native_session::naming))
+        {
             request.meta = Some(meta);
         }
         if !self.tool_profile.allows_tool(request.name.as_ref()) {
@@ -876,6 +887,7 @@ pub async fn run(config: &Config, args: McpBridgeArgs) -> Result<()> {
         server_config,
         launch_scope,
         tool_profile,
+        data_dir: config.data_dir.clone(),
     };
     let (stdin, stdout) = stdio();
     let downstream = bridge
@@ -1427,6 +1439,7 @@ mod tests {
         .unwrap();
         let upstream = ().serve(upstream_transport).await.unwrap();
         let bridge = SessionAwareBridge {
+            data_dir: PathBuf::new(),
             upstream: upstream.peer().clone(),
             server_config: upstream
                 .peer_info()
@@ -1820,6 +1833,7 @@ mod tests {
                 None
             };
             let bridge = SessionAwareBridge {
+                data_dir: PathBuf::new(),
                 upstream: upstream.peer().clone(),
                 server_config: upstream
                     .peer_info()
@@ -2121,6 +2135,7 @@ mod tests {
                 .await
                 .unwrap();
         let bridge = SessionAwareBridge {
+            data_dir: PathBuf::new(),
             upstream: upstream.peer().clone(),
             server_config: upstream
                 .peer_info()

@@ -13,6 +13,9 @@
 //!   `sessionId` is the root thread's id, the `session_id` Codex's hooks
 //!   report, so a subagent's calls land in its parent's session. `sessionId`
 //!   alone is too generic a key to read as Codex's, so both must be strings.
+//! - Claude Code (2.1.353): `claudecode/toolUseId`, which names the call and not
+//!   the session. The bridge looks the session up in what the hook recorded for
+//!   that call and sends it as `ai-memory/sessionID`.
 //!
 //! Both sides use the rules here, so the bridge forwards what the server reads.
 //!
@@ -30,6 +33,8 @@ pub const SESSION_ARGUMENT: &str = "_ai_memory_session_id";
 const OPENCODE_SESSION_KEY: &str = "ai.opencode/sessionID";
 const CODEX_SESSION_KEY: &str = "sessionId";
 const CODEX_THREAD_KEY: &str = "threadId";
+const CLAUDE_CALL_KEY: &str = "claudecode/toolUseId";
+const BRIDGE_SESSION_KEY: &str = "ai-memory/sessionID";
 
 fn non_blank<'a>(meta: &'a RequestMetaObject, key: &str) -> Option<&'a str> {
     meta.get(key)
@@ -39,13 +44,29 @@ fn non_blank<'a>(meta: &'a RequestMetaObject, key: &str) -> Option<&'a str> {
 }
 
 /// The session `meta` names, trimmed: OpenCode's key first, then Codex's
-/// `sessionId` when a `threadId` accompanies it.
+/// `sessionId` when a `threadId` accompanies it, then the bridge's own.
 #[must_use]
 pub fn session_id(meta: &RequestMetaObject) -> Option<&str> {
-    non_blank(meta, OPENCODE_SESSION_KEY).or_else(|| {
-        non_blank(meta, CODEX_THREAD_KEY)?;
-        non_blank(meta, CODEX_SESSION_KEY)
-    })
+    non_blank(meta, OPENCODE_SESSION_KEY)
+        .or_else(|| {
+            non_blank(meta, CODEX_THREAD_KEY)?;
+            non_blank(meta, CODEX_SESSION_KEY)
+        })
+        .or_else(|| non_blank(meta, BRIDGE_SESSION_KEY))
+}
+
+/// The id Claude Code gives this call, the `tool_use_id` its hooks report.
+#[must_use]
+pub fn claude_call_id(meta: &RequestMetaObject) -> Option<&str> {
+    non_blank(meta, CLAUDE_CALL_KEY)
+}
+
+/// A `_meta` naming `session`, for a bridge that looked it up itself.
+#[must_use]
+pub fn naming(session: String) -> RequestMetaObject {
+    let mut meta = RequestMetaObject::new();
+    meta.insert(BRIDGE_SESSION_KEY.to_owned(), session.into());
+    meta
 }
 
 /// Remove [`SESSION_ARGUMENT`] from a call's arguments and return the session
@@ -64,7 +85,12 @@ pub fn take_argument(arguments: Option<&mut JsonObject>) -> Option<String> {
 pub fn forwardable(meta: &RequestMetaObject) -> Option<RequestMetaObject> {
     session_id(meta)?;
     let mut forwarded = RequestMetaObject::new();
-    for key in [OPENCODE_SESSION_KEY, CODEX_SESSION_KEY, CODEX_THREAD_KEY] {
+    for key in [
+        OPENCODE_SESSION_KEY,
+        CODEX_SESSION_KEY,
+        CODEX_THREAD_KEY,
+        BRIDGE_SESSION_KEY,
+    ] {
         if let Some(value) = meta.get(key).filter(|value| value.is_string()) {
             forwarded.insert(key.to_owned(), value.clone());
         }
@@ -123,6 +149,15 @@ mod tests {
         ] {
             assert_eq!(session_id(&meta(value.clone())), expected, "{value}");
         }
+    }
+
+    #[test]
+    fn a_claude_call_id_is_not_a_session() {
+        let call = meta(serde_json::json!({"claudecode/toolUseId": "toolu_1"}));
+        assert_eq!(claude_call_id(&call), Some("toolu_1"));
+        assert_eq!(session_id(&call), None);
+        assert!(forwardable(&call).is_none());
+        assert_eq!(session_id(&naming("live".to_owned())), Some("live"));
     }
 
     #[test]

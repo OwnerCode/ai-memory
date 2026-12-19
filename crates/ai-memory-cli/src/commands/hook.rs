@@ -33,6 +33,7 @@ use crate::server_profiles::{self, ProfileName, Route as HookRoute};
 
 use sha2::{Digest as _, Sha256};
 
+use super::claude_call_session::ClaudeCall;
 use super::hook_capture::{
     HookScope, anchored_capture_policy, attach_fingerprint_suffix_with_home, build_client,
     canonical_context, canonical_context_for_agent, capture_policy, extract_cwd, get_handoff,
@@ -2330,14 +2331,12 @@ where
 }
 
 /// Whether the harness applies the `updatedInput` of a `pre-tool-use` reply to
-/// an MCP call and has no better way to name its session there. Both send an id
-/// fixed when the MCP connection starts: Grok its header, before a session
-/// exists, and Claude Code `CLAUDE_CODE_SESSION_ID`, which a stdio server keeps
-/// from its launch (<https://code.claude.com/docs/en/env-vars>). Their hooks
-/// always carry the live session, after a `/new`, `/clear` or `/resume` too
-/// (Grok user guide, "Hooks"; <https://code.claude.com/docs/en/hooks>).
+/// an MCP call and has no better way to name its session there. Grok sends its
+/// header before a session exists and never updates it; its hooks always carry
+/// the live session, after a `/new` or `/resume` too (Grok user guide,
+/// "Hooks", "Output (Blocking Hooks)").
 fn names_session_through_tool_input(agent: AgentKind) -> bool {
-    matches!(agent, AgentKind::Grok | AgentKind::ClaudeCode)
+    agent == AgentKind::Grok
 }
 
 /// The reply that adds the hook's own session id to an ai-memory MCP call, or
@@ -2352,18 +2351,8 @@ fn session_tool_input_reply(agent: AgentKind, event: HookEvent, payload: &str) -
     }
     let json: serde_json::Value =
         serde_json::from_str(payload.trim_start_matches('\u{feff}')).ok()?;
-    // Claude Code prefixes MCP tools with `mcp__`; Grok does not.
-    let tool = json.get("tool_name")?.as_str()?;
-    let server = tool
-        .strip_prefix("mcp__")
-        .unwrap_or(tool)
-        .split_once("__")?
-        .0;
-    // Only Grok cuts an input short, and then always says so.
-    let truncated = json
-        .get("toolInputTruncated")
-        .is_some_and(|flag| flag.as_bool() != Some(false));
-    if server != "ai-memory" || truncated {
+    let server = json.get("tool_name")?.as_str()?.split_once("__")?.0;
+    if server != "ai-memory" || json.get("toolInputTruncated")?.as_bool()? {
         return None;
     }
     let session = json.get("session_id")?.as_str()?.trim();
@@ -2404,6 +2393,15 @@ where
     W: std::io::Write,
     S: FnOnce(&Path, Option<&str>) -> std::io::Result<()>,
 {
+    if !args.check_capture
+        && let Some(call) = ClaudeCall::from_hook(
+            AgentKind::from_wire(&args.agent),
+            HookEvent::parse(&args.event),
+            &payload,
+        )
+    {
+        call.store(&resolve_data_dir_with(data_dir.as_deref(), &runtime_env));
+    }
     let reply = (!args.check_capture)
         .then(|| {
             session_tool_input_reply(
@@ -5252,44 +5250,14 @@ mod tests {
                 HookEvent::PostToolUse,
                 payload(tool, false, wrapped.clone()),
             ),
+            (
+                AgentKind::ClaudeCode,
+                pre,
+                payload(tool, false, wrapped.clone()),
+            ),
             (AgentKind::Codex, pre, payload(tool, false, wrapped.clone())),
         ] {
             assert_eq!(reply(agent, event, &payload), None, "{agent:?} {payload}");
-        }
-    }
-
-    #[test]
-    fn a_claude_ai_memory_call_is_given_the_live_session_without_a_decision() {
-        // Claude Code's shape: `mcp__<server>__<tool>`, the arguments at the top
-        // of `tool_input`, and no truncation flag.
-        let payload = |tool: &str| {
-            serde_json::json!({
-                "session_id": "after-clear",
-                "tool_name": tool,
-                "tool_input": {"limit": 1, "_ai_memory_session_id": "forged"},
-            })
-            .to_string()
-        };
-        let reply = |tool: &str| {
-            session_tool_input_reply(AgentKind::ClaudeCode, HookEvent::PreToolUse, &payload(tool))
-        };
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(
-                &reply("mcp__ai-memory__memory_query").unwrap()
-            )
-            .unwrap(),
-            serde_json::json!({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "updatedInput": {"limit": 1, "_ai_memory_session_id": "after-clear"},
-            }})
-        );
-        for tool in [
-            "Bash",
-            "mcp__other__memory_query",
-            "mcp__ai-memory",
-            "mcp__",
-        ] {
-            assert_eq!(reply(tool), None, "{tool}");
         }
     }
 
