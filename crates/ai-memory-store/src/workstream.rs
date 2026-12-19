@@ -391,9 +391,17 @@ pub(crate) fn pinned_hook_scope(
             .native_session
             .as_deref()
             .is_some_and(|linked| is_kiro_v3_migration_of(linked, native.as_str()));
+    // Grok and Crush get their packet from the launcher, which acknowledges it
+    // as soon as the child is spawned, before the first hook can link. With no
+    // native session recorded yet there is nothing to mismatch; owner, agent
+    // and checkout still decide below.
+    let awaiting_first_link = !linked
+        && run.native_session.is_none()
+        && matches!(input.agent, AgentKind::Grok | AgentKind::Crush);
     if run.agent != input.agent.as_str()
         || run.owner_user != input.owner_user
         || ((linked || delivered)
+            && !awaiting_first_link
             && run.native_session.as_deref() != Some(native.as_str())
             && !kiro_v3_migration
             && !(input.session_boundary != ManagedSessionBoundary::Other

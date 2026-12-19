@@ -495,6 +495,7 @@ diag-linking-the-managed-native-session-the-agent = vinculando a sessão nativa 
 diag-ai-memory-claude-session-is-still-running = ai-memory: a sessão { $value0 } do Claude ainda está em execução em segundo plano; conectando a ela (`claude attach { $attach_id }`). Argumentos nativos e o pacote de contexto do workstream não chegam a uma sessão conectada
 diag-ai-memory-could-not-prepare-the-previous = ai-memory: não foi possível preparar o histórico da sessão anterior de { $value0 } ({ $error }); continuando com o pacote portátil do workstream
 diag-ai-memory-rules-was-supplied-natively-the = ai-memory: --rules foi informado de forma nativa; o pacote de contexto do workstream será entregue em uma execução posterior
+diag-ai-memory-grok-is-launched-through-a = ai-memory: o Grok é iniciado por um arquivo .cmd, que não pode receber o pacote de contexto do workstream; passe --executable com o binário nativo do grok para que ele seja entregue
 diag-starting-managed-executable = iniciando o executável gerenciado de { $value0 }: { $value1 }
 diag-ai-memory-not-finalizing-the-session-could = ai-memory: a sessão de { $value0 } não será finalizada: não foi possível associá-la a esta execução ({ $error }); se ela for desta execução, rode `ai-memory finalize-session --agent { $value1 } --reopen --session-id { $value2 } --workspace { $value3 } --project { $value4 }`
 diag-ai-memory-could-not-enumerate-claude-sessions = ai-memory: não foi possível listar as sessões do Claude deixadas pela continuação ({ $error }); apenas a sessão acompanhada será importada
