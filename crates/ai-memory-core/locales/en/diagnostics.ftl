@@ -696,6 +696,7 @@ diag-ai-memory-uninstall-warning-failed-run-it = ai-memory uninstall warning: `{
 diag-ai-memory-uninstall-warning-could-not-run = ai-memory uninstall warning: could not run `{ $shown }` ({ $error }); run it yourself
 diag-starting-replacement-executable = starting replacement executable { $value0 }
 diag-the-new-binary-was-installed-but-its = the new binary was installed, but its hook refresh exited with { $status }; run `{ $rerun }`
+diag-the-new-binary-was-installed-but-the-background-service = the new binary was installed, but the background service was not restarted on it ({ $failure }); run `ai-memory service stop`, then `ai-memory service start`
 diag-resolving-current-executable-path = resolving current executable path
 diag-downloading = downloading { $archive_url }
 diag-downloading-2 = downloading { $checksum_url }

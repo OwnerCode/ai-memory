@@ -323,8 +323,12 @@ ai-memory upgrade --force
 
 That downloads `ai-memory-windows-x86_64.zip` + `.sha256`, verifies the
 checksum, replaces `ai-memory.exe` via rename-aside (Windows cannot overwrite
-a running image), refreshes a sibling `hooks/` tree when present, then
-re-stages hooks for agents already under the data-dir hooks tree. It also
+a running image), refreshes a sibling `hooks/` tree when present, re-stages
+hooks for agents already under the data-dir hooks tree, then restarts the logon
+host on the new binary when it was running. Open agent sessions keep running:
+their `mcp-bridge` stays on the image moved aside (`ai-memory.old`, or
+`ai-memory.old-1` and so on while an earlier one is still in use), and a later
+upgrade deletes the ones nothing runs any more. It also
 re-renders existing ai-memory-owned OpenCode, OpenCode 2, OMP, Pi, and OpenClaw
 TypeScript integrations from the newly installed binary's templates at their
 default or active-profile paths; absent and user-owned files are left untouched.
@@ -954,8 +958,8 @@ from what the repository actually ships today.
 - **Native `ai-memory upgrade` path: done.** `ai-memory upgrade` upgrades a
   writable native install in place (#801, #802): it verifies the
   `ai-memory-windows-x86_64.zip` checksum, replaces `ai-memory.exe` by
-  rename-aside, refreshes a sibling `hooks/` tree, and re-stages installed
-  hooks (see Scenario C). A non-writable prefix (for example under Program
+  rename-aside, refreshes a sibling `hooks/` tree, re-stages installed hooks,
+  and restarts a running logon host (see Scenario C). A non-writable prefix (for example under Program
   Files) still upgrades through the manual download/extract sequence.
 
 Promotion to Supported is the maintainer's decision once the in-progress items

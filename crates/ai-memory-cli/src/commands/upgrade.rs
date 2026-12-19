@@ -25,8 +25,11 @@
 //! - release fetch + checksum
 //! - archive extract + path allowlist (`.tar.gz` or `.zip`)
 //! - atomic binary/dir replace (Unix rename-over; Windows rename-aside)
+//! - restart of a running Windows background host on the new binary
 //! - staged hook refresh
 
+#[cfg(windows)]
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
@@ -85,7 +88,16 @@ pub async fn run(config: &Config, config_path: Option<&Path>, args: UpgradeArgs)
     // The running process still contains the old release's embedded templates.
     // Re-enter through the replacement executable so every generated hook is
     // rendered by the version that was just installed.
-    run_replacement_refresh(&exe, &config.data_dir, config_path)?;
+    let refreshed = run_replacement_refresh(&exe, &config.data_dir, config_path);
+    // Also after a failed refresh: the host still runs the image moved aside.
+    let restarted = restart_service(config, config_path, &exe);
+    if refreshed.is_err()
+        && let Err(error) = &restarted
+    {
+        tracing::warn!(error = %format!("{error:#}"), "restarting the background service failed");
+    }
+    refreshed?;
+    restarted?;
     refresh_plugins(config, &super::user_service::SystemRunner);
     warn_remote_server(config);
     println!(
@@ -96,6 +108,45 @@ pub async fn run(config: &Config, config_path: Option<&Path>, args: UpgradeArgs)
         )
     );
     info!(%tag, path = %exe.display(), "native upgrade complete");
+    Ok(())
+}
+
+/// Move a running Windows background host to the new binary. The swap does not
+/// need it stopped, so it is only touched once the new binary is in place: a
+/// failed upgrade leaves it serving. A stopped host stays stopped.
+fn restart_service(config: &Config, config_path: Option<&Path>, exe: &Path) -> Result<()> {
+    let state = super::service_host::state_file(&config.data_dir);
+    let running = cfg!(windows) && super::service_host::running(&state).is_some();
+    restart_service_with(running, |action| {
+        let mut command = replacement_command(exe, &config.data_dir, config_path);
+        let status = command
+            .args(["service", action])
+            .status()
+            .with_context(|| format!("starting replacement executable {}", exe.display()))?;
+        Ok(status.success())
+    })
+}
+
+/// [`restart_service`] with the host's state and the `service <action>` call
+/// given.
+fn restart_service_with(
+    running: bool,
+    mut service: impl FnMut(&str) -> Result<bool>,
+) -> Result<()> {
+    if !running {
+        return Ok(());
+    }
+    for action in ["stop", "start"] {
+        let failure = match service(action) {
+            Ok(true) => continue,
+            Ok(false) => format!("`service {action}` failed"),
+            Err(error) => format!("{error:#}"),
+        };
+        bail!(
+            "the new binary was installed, but the background service was not restarted on it \
+             ({failure}); run `ai-memory service stop`, then `ai-memory service start`"
+        );
+    }
     Ok(())
 }
 
@@ -150,12 +201,20 @@ fn refresh_failed(status: impl std::fmt::Display, command: &Command) -> anyhow::
 }
 
 fn replacement_refresh_command(exe: &Path, data_dir: &Path, config_path: Option<&Path>) -> Command {
+    let mut command = replacement_command(exe, data_dir, config_path);
+    command.arg("upgrade-refresh-hooks");
+    command
+}
+
+/// The replacement executable on this install's data dir and config, without
+/// a subcommand.
+fn replacement_command(exe: &Path, data_dir: &Path, config_path: Option<&Path>) -> Command {
     let mut command = Command::new(exe);
     command.arg("--data-dir").arg(data_dir);
     if let Some(path) = config_path {
         command.arg("--config").arg(path);
     }
-    command.arg("upgrade-refresh-hooks").stdin(Stdio::null());
+    command.stdin(Stdio::null());
     command
 }
 
@@ -825,6 +884,9 @@ const SWAP_RETRY_BASE_DELAY: Duration = Duration::from_millis(100);
 /// Windows allows renaming a running image aside, but not overwriting it.
 /// Stage to `.new`, move live `dest` → `.old`, promote `.new` → `dest`, then
 /// best-effort delete `.old` (often fails while this process still maps it).
+/// An `.old` another process still runs can be neither deleted nor replaced
+/// (an open session's `mcp-bridge` keeps it for days), so the next upgrade
+/// takes the next free name instead ([`free_aside_path`]).
 ///
 /// Both renames retry a sharing violation: a scanner holding the running
 /// binary or the fresh `.new` used to fail the upgrade.
@@ -833,10 +895,7 @@ fn replace_file_windows_rename_aside(tmp: &Path, dest: &Path) -> Result<()> {
     let rename = |from: &Path, to: &Path| {
         ai_memory_wiki::rename_with_retry(from, to, SWAP_RETRY_ATTEMPTS, SWAP_RETRY_BASE_DELAY)
     };
-    let old = dest.with_extension("old");
-    if old.exists() {
-        let _ = fs::remove_file(&old);
-    }
+    let old = free_aside_path(dest);
     let had_dest = dest.exists();
     if had_dest {
         rename(dest, &old).with_context(|| {
@@ -862,6 +921,35 @@ fn replace_file_windows_rename_aside(tmp: &Path, dest: &Path) -> Result<()> {
     }
     let _ = fs::remove_file(&old);
     Ok(())
+}
+
+/// Delete the images earlier upgrades moved aside that no process runs any
+/// more, then return the first unused name: `.old`, `.old-1`, `.old-2`, …
+#[cfg(windows)]
+fn free_aside_path(dest: &Path) -> PathBuf {
+    let first = dest.with_extension("old");
+    if let (Some(dir), Some(name)) = (first.parent(), first.file_name().and_then(OsStr::to_str))
+        && let Ok(entries) = fs::read_dir(dir)
+    {
+        let numbered = format!("{name}-");
+        for entry in entries.flatten() {
+            let found = entry.file_name();
+            let aside = found
+                .to_str()
+                .is_some_and(|found| found == name || found.starts_with(&numbered));
+            if aside {
+                // Windows refuses while a process still runs it.
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    let mut candidate = first;
+    let mut number = 0_u32;
+    while candidate.exists() {
+        number += 1;
+        candidate = dest.with_extension(format!("old-{number}"));
+    }
+    candidate
 }
 
 fn replace_dir_atomic(src: &Path, dest: &Path) -> Result<()> {
@@ -2571,6 +2659,77 @@ mod tests {
         assert_eq!(fs::read(&dest)?, b"new");
         assert!(!dest.with_extension("new").exists());
         Ok(())
+    }
+
+    /// Sessions opened before and after an upgrade keep running their own
+    /// image, and the next upgrades still go through. With one fixed `.old`
+    /// the second swap failed with "Access is denied". Once nothing runs the
+    /// moved images, a swap removes them, and only them.
+    #[cfg(windows)]
+    #[test]
+    fn replace_file_atomic_swaps_again_while_the_previous_image_still_runs() -> Result<()> {
+        let system = std::env::var_os("SystemRoot").context("SystemRoot")?;
+        let image = Path::new(&system).join("System32").join("cmd.exe");
+        let dir = tempfile::tempdir()?;
+        let dest = dir.path().join(shipped_binary_name());
+        let unrelated = dest.with_extension("older");
+        fs::write(&unrelated, b"kept")?;
+        fs::copy(&image, &dest)?;
+        // `cmd /k` waits on its piped stdin until it is killed.
+        let hold = || {
+            Command::new(&dest)
+                .args(["/d", "/q", "/k"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        };
+        let mut sessions = vec![hold()?];
+        replace_file_atomic(&image, &dest)?;
+        sessions.push(hold()?);
+        replace_file_atomic(&image, &dest)?;
+        let (first, second) = (dest.with_extension("old"), dest.with_extension("old-1"));
+        assert!(first.exists() && second.exists());
+        for session in &mut sessions {
+            assert!(session.try_wait()?.is_none(), "a session was stopped");
+        }
+
+        for mut session in sessions {
+            session.kill()?;
+            session.wait()?;
+        }
+        let src = dir.path().join("fresh");
+        fs::write(&src, b"new")?;
+        replace_file_atomic(&src, &dest)?;
+        assert_eq!(fs::read(&dest)?, b"new");
+        assert!(!first.exists() && !second.exists());
+        assert_eq!(fs::read(&unrelated)?, b"kept");
+        Ok(())
+    }
+
+    #[test]
+    fn a_running_service_is_stopped_then_started_on_the_new_binary() {
+        let restart = |running: bool, failing: &str| {
+            let mut calls = Vec::new();
+            let result = restart_service_with(running, |action| {
+                calls.push(action.to_owned());
+                Ok(action != failing)
+            });
+            (calls, result.map_err(|error| error.to_string()))
+        };
+        assert_eq!(restart(false, ""), (vec![], Ok(())));
+        let both = vec!["stop".to_owned(), "start".to_owned()];
+        assert_eq!(restart(true, ""), (both.clone(), Ok(())));
+        for (failing, expected) in [("stop", both[..1].to_vec()), ("start", both)] {
+            let (calls, result) = restart(true, failing);
+            assert_eq!(calls, expected);
+            let error = result.unwrap_err();
+            assert!(error.contains("new binary was installed"), "{error}");
+            assert!(
+                error.contains(&format!("service {failing}` failed")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

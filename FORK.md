@@ -287,6 +287,21 @@ three; drop each one once it is fixed there.
 - A `.cmd` launcher cannot take the multi-line packet as an argument, and the
   spawn failed. The packet is now skipped with a notice.
 
+### `custom/upgrade-restarts-service`
+
+`ai-memory upgrade` on Windows no longer needs a manual `service stop` and
+`service start`, nor any session closed:
+
+- **Swap first, then restart.** The swap works while the host runs, so the host
+  is restarted through the new binary only once that is in place, and only when
+  it was running. A failed download or swap leaves it serving.
+- **No fixed `.old`.** A session open since the previous upgrade still runs
+  `ai-memory.old`, which Windows will neither delete nor replace, so the next
+  upgrade failed with "Access is denied". It now takes the next free name and
+  deletes the images nothing runs any more. Sessions are never terminated.
+
+systemd and launchd units still need a manual restart.
+
 ## Fork releases
 
 Upstream keeps `vX.Y.Z` (and `Cargo.toml` / `--version` stay on that number so
@@ -312,9 +327,17 @@ runs on `oc-v*` tags (and `workflow_dispatch` with an existing tag). It:
    - `{base}/download/{tag}/ai-memory-windows-x86_64.zip`
    - `{base}/download/{tag}/ai-memory-windows-x86_64.zip.sha256`
 
-`workflow_dispatch` also accepts `pages_only=true`: skips the Windows rebuild
-and republishes the Pages mirror from the existing GitHub Release assets
-(used when only the mirror deploy failed).
+The `github-pages` environment only accepts `main`, so a run started by a tag
+ends by dispatching the same workflow on `main` with `pages_only=true`, which
+publishes the mirror. Run that by hand when only the mirror failed:
+
+```bash
+gh workflow run oc-release.yml --ref main -f tag=oc-vX.Y.Z -f pages_only=true
+```
+
+A Pages deploy replaces the whole site, so each one stages the newest ten
+`oc-v*` releases again, and `latest/tag` always names the highest version, also
+when an older tag is rebuilt.
 
 **One-time:** repo Settings → Pages → Source = **GitHub Actions**.
 
