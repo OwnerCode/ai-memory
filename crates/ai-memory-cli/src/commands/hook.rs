@@ -2329,10 +2329,106 @@ where
     .await
 }
 
+/// Whether the harness applies the `updatedInput` of a `pre-tool-use` reply to
+/// an MCP call and has no better way to name its session there. Grok sends its
+/// header before a session exists and never updates it; its hooks always carry
+/// the live session, after a `/new` or `/resume` too (Grok user guide,
+/// "Hooks", "Output (Blocking Hooks)").
+fn names_session_through_tool_input(agent: AgentKind) -> bool {
+    agent == AgentKind::Grok
+}
+
+/// The reply that adds the hook's own session id to an ai-memory MCP call, or
+/// `None` when the call is another tool's or cannot be rewritten safely.
+///
+/// `updatedInput` replaces the whole input, so a payload the harness cut short
+/// is left alone. The reply carries no permission decision: the harness still
+/// asks whatever it would have asked.
+fn session_tool_input_reply(agent: AgentKind, event: HookEvent, payload: &str) -> Option<String> {
+    if !names_session_through_tool_input(agent) || event != HookEvent::PreToolUse {
+        return None;
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(payload.trim_start_matches('\u{feff}')).ok()?;
+    let server = json.get("tool_name")?.as_str()?.split_once("__")?.0;
+    if server != "ai-memory" || json.get("toolInputTruncated")?.as_bool()? {
+        return None;
+    }
+    let session = json.get("session_id")?.as_str()?.trim();
+    if session.is_empty() {
+        return None;
+    }
+    let mut input = json.get("tool_input")?.as_object()?.clone();
+    // Grok wraps an MCP call as `{tool_name, tool_input: {arguments}}`.
+    let arguments = match input.get_mut("tool_input") {
+        Some(wrapped) => wrapped.as_object_mut()?,
+        None => &mut input,
+    };
+    arguments.insert(
+        ai_memory_mcp::native_session::SESSION_ARGUMENT.to_owned(),
+        session.into(),
+    );
+    Some(
+        serde_json::json!({
+            "hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": input}
+        })
+        .to_string(),
+    )
+}
+
 /// [`run_with_payload`] with the home directory given, the root that the
 /// Antigravity step output and transcript reads are confined to, and the
 /// process environment captured by the caller.
 async fn run_with_payload_in_home<W, S>(
+    data_dir: Option<PathBuf>,
+    args: HookArgs,
+    payload: String,
+    stdout: &mut W,
+    spawn_background_drainer: S,
+    home: Option<PathBuf>,
+    runtime_env: RuntimeEnv,
+) -> anyhow::Result<()>
+where
+    W: std::io::Write,
+    S: FnOnce(&Path, Option<&str>) -> std::io::Result<()>,
+{
+    let reply = (!args.check_capture)
+        .then(|| {
+            session_tool_input_reply(
+                AgentKind::from_wire(&args.agent),
+                HookEvent::parse(&args.event),
+                &payload,
+            )
+        })
+        .flatten();
+    let Some(reply) = reply else {
+        return capture_payload_in_home(
+            data_dir,
+            args,
+            payload,
+            stdout,
+            spawn_background_drainer,
+            home,
+            runtime_env,
+        )
+        .await;
+    };
+    // A hook's reply is one JSON object, so the capture path's own goes unsaid.
+    let captured = capture_payload_in_home(
+        data_dir,
+        args,
+        payload,
+        &mut std::io::sink(),
+        spawn_background_drainer,
+        home,
+        runtime_env,
+    )
+    .await;
+    writeln!(stdout, "{reply}")?;
+    captured
+}
+
+async fn capture_payload_in_home<W, S>(
     data_dir: Option<PathBuf>,
     args: HookArgs,
     payload: String,
@@ -5087,6 +5183,72 @@ mod tests {
         assert!(!should_incremental_drain("session-start", 999, 32));
         assert!(!should_incremental_drain("session-end", 999, 32));
         assert!(!should_incremental_drain("stop", 999, 32));
+    }
+
+    #[test]
+    fn a_grok_ai_memory_call_is_given_the_hooks_session_and_nothing_else_is() {
+        let payload = |tool: &str, truncated: bool, input: serde_json::Value| {
+            serde_json::json!({
+                "session_id": "live-session",
+                "tool_name": tool,
+                "toolInputTruncated": truncated,
+                "tool_input": input,
+            })
+            .to_string()
+        };
+        let wrapped = serde_json::json!({
+            "tool_name": "ai-memory__memory_handoff_accept",
+            // A value the model wrote is replaced, never trusted.
+            "tool_input": {"handoff_id": "h1", "_ai_memory_session_id": "forged"},
+        });
+        let tool = "ai-memory__memory_handoff_accept";
+        let reply = |agent, event, payload: &str| session_tool_input_reply(agent, event, payload);
+        let grok = AgentKind::Grok;
+        let pre = HookEvent::PreToolUse;
+
+        let out = reply(grok, pre, &payload(tool, false, wrapped.clone())).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+            // No permission decision: the harness still asks for approval.
+            serde_json::json!({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "updatedInput": {
+                    "tool_name": "ai-memory__memory_handoff_accept",
+                    "tool_input": {
+                        "handoff_id": "h1",
+                        "_ai_memory_session_id": "live-session",
+                    },
+                },
+            }})
+        );
+        let flat = payload(tool, false, serde_json::json!({"limit": 1}));
+        assert!(reply(grok, pre, &flat).unwrap().contains(r#""limit":1"#));
+
+        for (agent, event, payload) in [
+            // Rewriting a cut-short input would lose the rest of it.
+            (grok, pre, payload(tool, true, wrapped.clone())),
+            (grok, pre, payload("Shell", false, wrapped.clone())),
+            (
+                grok,
+                pre,
+                payload("other__memory_query", false, wrapped.clone()),
+            ),
+            (grok, pre, payload(tool, false, "text".into())),
+            (grok, pre, "not json".to_owned()),
+            (
+                grok,
+                HookEvent::PostToolUse,
+                payload(tool, false, wrapped.clone()),
+            ),
+            (
+                AgentKind::ClaudeCode,
+                pre,
+                payload(tool, false, wrapped.clone()),
+            ),
+            (AgentKind::Codex, pre, payload(tool, false, wrapped.clone())),
+        ] {
+            assert_eq!(reply(agent, event, &payload), None, "{agent:?} {payload}");
+        }
     }
 
     #[test]

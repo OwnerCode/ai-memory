@@ -17,10 +17,9 @@
   runtime ou sem destinatário. O Codex nunca cria nem cancela; o Grok nunca cancela. Os workers do
   Onetho/Alethe não criam, não aceitam nem cancelam handoffs. Todos podem listá-los
   (`memory_handoff_list`).
-- O servidor só reconhece o Grok quando a sessão foi aberta com `ai-memory run grok`. Se recusar um
-  handoff dirigido ao Grok com "this session is other", dizê-lo ao utilizador e pedir para reabrir
-  assim; não contornar com outro handoff. Depois de `/new` ou `/resume` dentro do Grok, o servidor
-  continua a ver a sessão inicial.
+- O servidor reconhece o Grok pelos hooks do ai-memory, seja como for que a sessão foi aberta. Se
+  recusar um handoff dirigido ao Grok com "this session is other", os hooks não correram (pasta sem
+  confiança ou hooks desligados): dizê-lo ao utilizador; não contornar com outro handoff.
 - Depois de uma compactação, a âncora e as observações só existem se o checkout tiver marker (a
   captura está em allowlist). Com marker, seguir a âncora ou `memory_read_session_observations`
   como acima. Sem marker, re-situar pelo README da task, pelo `plan.md` e pela conversa.

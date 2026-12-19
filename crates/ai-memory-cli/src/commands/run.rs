@@ -58,13 +58,6 @@ const SIGNAL_GRACE_WINDOW: Duration = Duration::from_secs(3);
 const SIGINT_FORWARD_DELAY: Duration = Duration::from_millis(75);
 const JAIL_LEASE_RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
 const JAIL_LEASE_OWNER_ENV: &str = "AI_MEMORY_JAIL_LEASE_OWNER";
-/// The native session id a launch selected for the harness (`--session-id`,
-/// `--resume <id>` and the like), published in the harness's environment.
-/// Grok Build sends a `{{session_id}}` MCP header template literally on the
-/// first connection, but expands `${VAR}` from its launcher's environment, so
-/// an MCP entry with `X-Memory-Actor-Session-Id = "${AI_MEMORY_HARNESS_SESSION_ID}"`
-/// names the session from the start.
-pub(crate) const HARNESS_SESSION_ENV: &str = "AI_MEMORY_HARNESS_SESSION_ID";
 const PREPARE_BUSY_RETRY_WINDOW: Duration = Duration::from_secs(5);
 const PREPARE_BUSY_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 /// Most an interactive launch waits for another launcher's lease to lapse: one
@@ -1652,7 +1645,6 @@ async fn run_once_with_wiring(
     // spawned harness or untrusted tool subprocesses.
     command.env_remove("AI_MEMORY_PREVIOUS_SESSION_HISTORY");
     command.env_remove(JAIL_LEASE_OWNER_ENV);
-    set_harness_session_env(&mut command, &plan);
     if let Some(history) = &previous_history {
         command.env("AI_MEMORY_PREVIOUS_SESSION_HISTORY", history.path());
     }
@@ -2208,7 +2200,6 @@ async fn degraded_launch(
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
-    set_harness_session_env(&mut command, &plan);
     for name in blank_home_overrides(launch.harness, &launch_env) {
         command.env_remove(name);
     }
@@ -5144,19 +5135,6 @@ fn autowire_env(
         }
     }
     env
-}
-
-/// Publish the session the launch selected as [`HARNESS_SESSION_ENV`], or
-/// remove an inherited value when it selected none (a passthrough, or a
-/// harness that assigns its own id): a launcher started inside another
-/// managed session must not hand its id to this one.
-fn set_harness_session_env(command: &mut Command, plan: &LaunchPlan) {
-    command.env_remove(HARNESS_SESSION_ENV);
-    if plan.mode == LaunchMode::Session
-        && let Some(id) = &plan.expected_session_id
-    {
-        command.env(HARNESS_SESSION_ENV, id);
-    }
 }
 
 /// The launched harness's home variables (its store overrides, plus the
@@ -11699,16 +11677,8 @@ mod tests {
                         .display()
                         .to_string(),
                 ),
-                // A value the launcher inherited names another session.
-                (HARNESS_SESSION_ENV.to_string(), "stale-parent".to_string()),
             ];
             run_from_with_wiring(&config, args, &repo, &WireOverrides::default()).await
-        };
-        let published = |name: &str| {
-            captured_args(name)
-                .lines()
-                .find_map(|line| line.strip_prefix(&format!("{HARNESS_SESSION_ENV}=")))
-                .map(str::to_owned)
         };
 
         run(Vec::new()).await.expect("bare offline launch");
@@ -11716,11 +11686,6 @@ mod tests {
         assert!(
             bare.contains("--session-id"),
             "a bare offline launch starts a fresh session: {bare}"
-        );
-        let fresh = published("env-0").expect("the fresh session id is published");
-        assert!(
-            fresh != "stale-parent" && bare.contains(&fresh),
-            "the published id is the one passed to the harness: {fresh} / {bare}"
         );
 
         run(vec![
@@ -11735,41 +11700,6 @@ mod tests {
                 && resumed.contains("explicit-session")
                 && !resumed.contains("--session-id"),
             "an explicit selector still resumes: {resumed}"
-        );
-        assert_eq!(published("env-2").as_deref(), Some("explicit-session"));
-    }
-
-    /// The harness learns the session the launch selected, and only that: an
-    /// inherited value is dropped when the launch selected none, so a launcher
-    /// started inside another managed session cannot pass its id on.
-    #[test]
-    fn harness_session_env_names_only_the_selected_session() {
-        let env_of = |mode, expected: Option<&str>| {
-            let plan = LaunchPlan {
-                program: OsString::from("grok"),
-                args: Vec::new(),
-                expected_session_id: expected.map(str::to_owned),
-                session_dir: None,
-                mode,
-            };
-            let mut command = Command::new("grok");
-            command.env(HARNESS_SESSION_ENV, "stale-parent");
-            set_harness_session_env(&mut command, &plan);
-            command
-                .as_std()
-                .get_envs()
-                .find(|(name, _)| *name == OsStr::new(HARNESS_SESSION_ENV))
-                .map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
-        };
-        assert_eq!(
-            env_of(LaunchMode::Session, Some("grok-session-1")),
-            Some(Some("grok-session-1".to_owned()))
-        );
-        // `Some(None)`: removed from the child, not merely left unset.
-        assert_eq!(env_of(LaunchMode::Session, None), Some(None));
-        assert_eq!(
-            env_of(LaunchMode::Passthrough, Some("grok-session-1")),
-            Some(None)
         );
     }
 
