@@ -327,9 +327,17 @@ runs on `oc-v*` tags (and `workflow_dispatch` with an existing tag). It:
    - `{base}/download/{tag}/ai-memory-windows-x86_64.zip`
    - `{base}/download/{tag}/ai-memory-windows-x86_64.zip.sha256`
 
-`workflow_dispatch` also accepts `pages_only=true`: skips the Windows rebuild
-and republishes the Pages mirror from the existing GitHub Release assets
-(used when only the mirror deploy failed).
+The `github-pages` environment only accepts `main`, so a run started by a tag
+ends by dispatching the same workflow on `main` with `pages_only=true`, which
+publishes the mirror. Run that by hand when only the mirror failed:
+
+```bash
+gh workflow run oc-release.yml --ref main -f tag=oc-vX.Y.Z -f pages_only=true
+```
+
+A Pages deploy replaces the whole site, so each one stages the newest ten
+`oc-v*` releases again, and `latest/tag` always names the highest version, also
+when an older tag is rebuilt.
 
 **One-time:** repo Settings → Pages → Source = **GitHub Actions**.
 
