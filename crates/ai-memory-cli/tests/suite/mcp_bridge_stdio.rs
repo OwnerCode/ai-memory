@@ -460,6 +460,110 @@ async fn only_the_native_session_meta_reaches_the_server() {
     server.abort();
 }
 
+/// Run the shipped Claude Code `pre-tool-use` hook, as the harness does before
+/// it sends the call, and return what it prints.
+async fn claude_hook(home: &std::path::Path, tool: &str, call: &str, session: &str) -> String {
+    let mut cmd = crate::e2e_support::hermetic(BIN);
+    cmd.args(["hook", "--event", "pre-tool-use", "--agent", "claude-code"])
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("AI_MEMORY_HOME", home)
+        .env("AI_MEMORY_DATA_DIR", home.join("data"))
+        .env("AI_MEMORY_SERVER_URL", "http://127.0.0.1:9")
+        .env("RUST_LOG", "off")
+        .current_dir(home)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut child = tokio::process::Command::from(cmd).spawn().unwrap();
+    let payload = json!({"hook_event_name": "PreToolUse", "session_id": session, "cwd": home,
+                         "tool_name": tool, "tool_use_id": call, "tool_input": {}});
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(payload.to_string().as_bytes())
+        .await
+        .unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().await.unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// One bridge process outlives a Claude Code `/clear`, and each call still
+/// names the session its own hook saw. The hook never changes the call, which
+/// auto mode would refuse. Adversarial: a call with no record, a record already
+/// used, another server's tool and an id that is a path all name no session,
+/// and never the one the bridge was launched with.
+#[tokio::test]
+async fn a_claude_call_names_the_session_its_hook_saw() {
+    let (url, server) = upstream().await;
+    let home = tempfile::tempdir().unwrap();
+    let mut child = spawn_bridge(
+        &url,
+        home.path(),
+        &[("CLAUDE_CODE_SESSION_ID", "launch-session")],
+    );
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+    send(
+        &mut stdin,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+               "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                          "clientInfo": {"name": "claude-code", "version": "0"}}}),
+    )
+    .await;
+    reply(&mut stdout, json!(1)).await;
+    send(
+        &mut stdin,
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await;
+
+    let own = "mcp__ai-memory__meta_echo";
+    for (tool, call, session) in [
+        (own, "toolu_before", "before-clear"),
+        (own, "toolu_after", "after-clear"),
+        ("mcp__other__meta_echo", "toolu_other", "elsewhere"),
+    ] {
+        let printed = claude_hook(home.path(), tool, call, session).await;
+        assert!(!printed.contains("updatedInput"), "{printed}");
+    }
+    for (id, call, expected) in [
+        (2, "toolu_after", Some("after-clear")),
+        (3, "toolu_before", Some("before-clear")),
+        (4, "toolu_after", None),
+        (5, "toolu_other", None),
+        (6, "toolu_unknown", None),
+        (7, "../claude-calls/toolu_unknown", None),
+    ] {
+        send(
+            &mut stdin,
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                   "params": {"name": "meta_echo", "arguments": {},
+                              "_meta": {"claudecode/toolUseId": call}}}),
+        )
+        .await;
+        let answer = reply(&mut stdout, json!(id)).await;
+        let text = answer["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{answer}"));
+        let meta: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            meta["ai-memory/sessionID"].as_str(),
+            expected,
+            "{call}: {meta}"
+        );
+        assert!(!text.contains("launch-session"), "{meta}");
+        assert!(!text.contains("toolu_"), "the call id leaked: {meta}");
+    }
+    drop(stdin);
+    tokio::time::timeout(Duration::from_secs(20), child.wait())
+        .await
+        .expect("the bridge exits when stdin closes")
+        .unwrap();
+    server.abort();
+}
+
 /// A proxy from the environment never sees the bridge's requests, as with the
 /// hooks' client (`hook_capture::build_client`). A sandbox such as ai-jail
 /// exports `HTTP_PROXY` with an empty `NO_PROXY`; a filtering proxy there

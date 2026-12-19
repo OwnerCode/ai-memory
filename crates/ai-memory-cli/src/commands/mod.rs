@@ -44,6 +44,7 @@ pub mod call;
 pub mod capabilities;
 pub mod check_diff;
 pub mod checkpoints;
+mod claude_call_session;
 pub mod codex_hook_trust;
 pub mod commit;
 pub mod compact;
