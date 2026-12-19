@@ -1326,7 +1326,10 @@ through Grok's native `--rules` flag, which appends the text to that session's
 system prompt. Delivery is acknowledged only after the child spawns. Because
 `--rules` is single-use in Grok's argument parser, a natively supplied
 `--rules`/`--append-system-prompt` wins and the packet stays undelivered until
-a later managed run can accept it. Grok can rewrite `chat_history.jsonl` in
+a later managed run can accept it. On Windows the packet is also skipped, with a
+notice, when `grok` resolves to a `.cmd` or `.bat` launcher, because a batch
+file cannot receive a multi-line argument; pass `--executable` with the native
+binary to have it delivered. Grok can rewrite `chat_history.jsonl` in
 place on rewind, so the import cursor stores a prefix hash and replays from
 the beginning when it no longer matches, with content-hash event ids
 deduplicating records already in the workstream. Sibling session files

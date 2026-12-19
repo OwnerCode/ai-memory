@@ -973,7 +973,7 @@ async fn run_once_with_wiring(
         } else {
             project.clone()
         },
-        cwd: repository.cwd.to_string_lossy().into_owned(),
+        cwd: launch_cwd_for_server(&repository.cwd),
         repo_fingerprint: repository.repo_fingerprint.clone(),
         worktree_fingerprint: repository.worktree_fingerprint.clone(),
         legacy_repo_fingerprint,
@@ -1600,12 +1600,23 @@ async fn run_once_with_wiring(
     } else {
         None
     };
+    // Spawn the resolved file rather than the bare name: on Windows the name
+    // alone can match an unlaunchable extension-less shim (see
+    // `resolve_program`). Falling back to the plan's own value keeps an
+    // unresolvable program reaching the spawn error below, which explains it.
+    let program = resolve_program(&plan.program, executable_search)
+        .unwrap_or_else(|| plan.program.clone().into());
     let grok_context = if harness == ManagedHarness::Grok && plan.mode == LaunchMode::Session {
         // `--rules` is single-use in Grok's argument parser, so a user-supplied
         // rules flag wins and the packet stays undelivered (it is redelivered
         // on the next managed run that can accept it).
         if native_grok_rules {
             eprintln!("{}", config.i18n.diagnostic("ai-memory: --rules was supplied natively; the workstream context packet will be delivered on a later run"));
+            None
+        } else if is_batch_launcher(Path::new(&program)) {
+            // The packet spans lines, and a batch file cannot receive a
+            // newline in an argument: the spawn would fail outright.
+            eprintln!("{}", config.i18n.diagnostic("ai-memory: Grok is launched through a .cmd file, which cannot receive the workstream context packet; pass --executable with the native grok binary to have it delivered"));
             None
         } else {
             acquired_try!(fetch_grok_context(&endpoint, &run_path).await)
@@ -1624,12 +1635,6 @@ async fn run_once_with_wiring(
     }
 
     let started_at = SystemTime::now();
-    // Spawn the resolved file rather than the bare name: on Windows the name
-    // alone can match an unlaunchable extension-less shim (see
-    // `resolve_program`). Falling back to the plan's own value keeps an
-    // unresolvable program reaching the spawn error below, which explains it.
-    let program = resolve_program(&plan.program, executable_search)
-        .unwrap_or_else(|| plan.program.clone().into());
     let mut command = Command::new(&program);
     child_env.apply_to_tokio(&mut command);
     command.args(&plan.args).current_dir(&repository.cwd);
@@ -5803,6 +5808,25 @@ fn render_previous_session_history(
 /// Grok appends `--rules` text to its session system prompt, so the packet is
 /// delivered as an argument instead of a file. Acceptance happens only after
 /// the child spawns, matching the Crush contract.
+/// The checkout folder as the harness reports it in its hooks. The canonical
+/// Windows form carries a `\\?\` prefix no harness sends, and the server
+/// compares the two as text before it admits a native session.
+fn launch_cwd_for_server(cwd: &Path) -> String {
+    path_util::strip_windows_verbatim_prefix(&cwd.to_string_lossy()).into_owned()
+}
+
+/// Whether `program` is a Windows batch file, whose arguments cannot hold a
+/// newline.
+fn is_batch_launcher(program: &Path) -> bool {
+    cfg!(windows)
+        && program
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+            })
+}
+
 async fn fetch_grok_context(endpoint: &ServerEndpoint, run_path: &str) -> Result<Option<String>> {
     let response: ManagedRunContextResponse = post_json(
         endpoint,
@@ -9280,6 +9304,28 @@ mod tests {
             absolute_session_dir(Some(Path::new("/stores/native")), Path::new("/repo")),
             Some(PathBuf::from("/stores/native"))
         );
+    }
+
+    #[test]
+    fn the_server_gets_the_checkout_folder_as_a_harness_reports_it() {
+        for (cwd, sent) in [
+            (r"\\?\C:\work\repo", r"C:\work\repo"),
+            (r"\\?\UNC\host\share\repo", r"\\host\share\repo"),
+            (r"C:\work\repo", r"C:\work\repo"),
+            ("/work/repo", "/work/repo"),
+        ] {
+            assert_eq!(launch_cwd_for_server(Path::new(cwd)), sent);
+        }
+    }
+
+    #[test]
+    fn only_a_windows_batch_file_is_refused_the_multi_line_packet() {
+        for name in ["grok.cmd", "grok.CMD", "grok.bat"] {
+            assert_eq!(is_batch_launcher(Path::new(name)), cfg!(windows), "{name}");
+        }
+        for name in ["grok", "grok.exe", "agent-host.exe"] {
+            assert!(!is_batch_launcher(Path::new(name)), "{name}");
+        }
     }
 
     #[test]

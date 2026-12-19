@@ -250,6 +250,23 @@ MCP session header (`custom/grok-mcp-session`). Otherwise an addressed baton is
 refused with "this session is other", and the block tells Grok to say so. After
 `/new` or `/resume` inside Grok the header still names the launch session.
 
+### `custom/windows-managed-run`
+
+Fixes for `ai-memory run` on Windows, found with Grok. Upstream still has all
+three; drop each one once it is fixed there.
+
+- The launcher registered the checkout as `\\?\C:\...` while harness hooks
+  report `C:\...`. From the second launch in a checkout on, the server compares
+  the two as text and refused every event of the session, so its MCP calls had
+  no identity. The launcher now sends the plain form, and each launch rewrites
+  the stored folder, so existing workstreams repair themselves.
+- The launcher acknowledges the Grok and Crush context packet right after the
+  spawn, before the first hook links the session. The server took that state for
+  a mismatch; it now admits the first session, with owner, agent and checkout
+  still checked.
+- A `.cmd` launcher cannot take the multi-line packet as an argument, and the
+  spawn failed. The packet is now skipped with a notice.
+
 ## Fork releases
 
 Upstream keeps `vX.Y.Z` (and `Cargo.toml` / `--version` stay on that number so

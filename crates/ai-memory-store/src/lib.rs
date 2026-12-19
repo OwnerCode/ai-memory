@@ -9115,6 +9115,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_launcher_delivered_packet_still_admits_only_the_runs_first_session() {
+        for (agent, admitted) in [
+            (AgentKind::Grok, true),
+            (AgentKind::Crush, true),
+            // Delivered by the hook that links, so this state is not a launch.
+            (AgentKind::Codex, false),
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let store = Store::open(tmp.path()).unwrap();
+            let (ws, proj) = open_managed_scope(&store, "managed-launcher-packet").await;
+            let mut input = managed_prepare_input(ws, proj, "test:launcher-packet");
+            input.scope_by_id = true;
+            input.agent = agent;
+            let run = store.writer.prepare_workstream_run(input).await.unwrap();
+            assert!(
+                store
+                    .writer
+                    .accept_managed_run_context(run.run_id)
+                    .await
+                    .unwrap()
+            );
+            let identity = |native: &str, cwd: &str| ManagedRunHookIdentity {
+                run_id: run.run_id,
+                agent,
+                cwd: Some(cwd.into()),
+                native_session_id: native.into(),
+                owner_user: None,
+                session_start: true,
+                session_boundary: ManagedSessionBoundary::Other,
+            };
+            let scope = store
+                .reader
+                .managed_run_pinned_scope(identity("first", "/repo"))
+                .await;
+            if !admitted {
+                assert!(matches!(scope, Err(StoreError::ManagedRunBoundaryRefused)));
+                continue;
+            }
+            assert_eq!(scope.unwrap(), Some((ws, proj)));
+
+            let mut foreign_owner = identity("first", "/repo");
+            foreign_owner.owner_user = Some("someone-else".into());
+            let mut foreign_agent = identity("first", "/repo");
+            foreign_agent.agent = AgentKind::ClaudeCode;
+            for refused in [identity("first", "/other"), foreign_owner, foreign_agent] {
+                assert!(matches!(
+                    store.reader.managed_run_pinned_scope(refused).await,
+                    Err(StoreError::ManagedRunBoundaryRefused)
+                ));
+            }
+
+            assert!(
+                store
+                    .writer
+                    .link_managed_run_session(run.run_id, agent, "first")
+                    .await
+                    .unwrap()
+            );
+            assert!(matches!(
+                store
+                    .reader
+                    .managed_run_pinned_scope(identity("second", "/repo"))
+                    .await,
+                Err(StoreError::ManagedRunBoundaryRefused)
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn finish_run_after_complete_is_an_idempotent_no_op() {
         let tmp = TempDir::new().unwrap();
         let store = Store::open(tmp.path()).unwrap();
