@@ -113,7 +113,8 @@ sessão escreveu, ou de outro projeto, só quando o utilizador a nomeia.
 
 ## Âmbito do projeto
 
-- **Claude (MCP session-aware):** omitir `workspace`, `project` e `cwd` para o checkout atual;
-  passar o âmbito só quando o utilizador nomeia outro projeto.
-- **Clientes estáticos (Grok):** passar `workspace` e `project` em todas as chamadas do projeto,
-  lidos do marker. Nunca confiar no último projeto ativo do servidor.
+- **Claude, Codex e Grok**, com os hooks do ai-memory: omitir `workspace`, `project` e `cwd` para o
+  checkout atual, porque cada chamada já diz a que sessão pertence. Passar o âmbito só quando o
+  utilizador nomeia outro projeto.
+- Se o servidor não reconhecer a sessão, passar `workspace` e `project` lidos do marker
+  (`.ai\.ai-memory.toml`, ou `.ai-memory.toml` na raiz); nunca adivinhar os nomes.

@@ -185,12 +185,15 @@ pub(crate) fn run_with_opencode_dialect(
             args.server_url.as_deref().unwrap_or(DEFAULT_MCP_URL),
         );
     // Fork (`custom/setup-profile`): the profile wires only its own clients,
-    // and Codex through the session-less bridge (see `ownercode_profile`).
+    // and Codex and Claude Code through the session-less bridge (see
+    // `ownercode_profile`). Claude Code's session-aware one keeps the id of the
+    // session that started it; its hook names the live one on every call.
     if let Some(profile) = config.skills_profile {
         if args.apply {
             super::ownercode_profile::ensure_client(profile, args.client)?;
         }
-        if args.client == McpClient::Codex {
+        if matches!(args.client, McpClient::Codex | McpClient::ClaudeCode) {
+            args.session_aware = false;
             args.token_env_var = false;
             args.auth_token = None;
             args.stdio_bridge = true;
@@ -679,6 +682,7 @@ fn stdio_bridge_entry(args: &InstallMcpArgs) -> Option<serde_json::Value> {
         | McpClient::VsCodeCopilot
         | McpClient::Swival
         | McpClient::Zero
+        | McpClient::ClaudeCode
         | McpClient::WorkBuddy => typed("stdio"),
         McpClient::Freebuff => {
             let env = args
@@ -7333,6 +7337,56 @@ mod profile_tests {
             super::super::ownercode_profile::CODEX_DISABLED_TOOLS
         );
         assert!(entry.get("url").is_none() && entry.get("bearer_token_env_var").is_none());
+    }
+
+    #[test]
+    fn profile_moves_claude_code_off_the_launch_session_bridge() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("claude.json");
+        // What earlier profile installs wrote.
+        fs::write(
+            &path,
+            serde_json::json!({
+                "theme": "dark",
+                "mcpServers": {
+                    "other": {"type": "http", "url": "http://h/mcp"},
+                    "ai-memory": {
+                        "type": "stdio",
+                        "command": bridge_command(),
+                        "args": ["mcp-bridge", "--server-url", DEFAULT_MCP_URL],
+                    },
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let apply = || {
+            run(
+                &profile_config(tmp.path()),
+                apply_args(McpClient::ClaudeCode, &path),
+            )
+            .unwrap();
+            fs::read_to_string(&path).unwrap()
+        };
+
+        let written = apply();
+        let root: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let entry = &root["mcpServers"]["ai-memory"];
+        assert_eq!(entry["type"], "stdio");
+        assert_eq!(entry["command"], bridge_command());
+        let argv: Vec<&str> = entry["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        assert_eq!(&argv[..2], ["mcp-bridge", "--no-session-id"]);
+        assert_eq!(argv[argv.len() - 2], "--data-dir");
+        assert!(entry.get("env").is_none() && entry.get("headers").is_none());
+        assert_eq!(root["theme"], "dark");
+        assert_eq!(root["mcpServers"]["other"]["url"], "http://h/mcp");
+
+        assert_eq!(apply(), written, "a second apply changes nothing");
     }
 
     #[test]

@@ -1228,7 +1228,10 @@ fn wire_mcp_and_hooks(
 ) {
     let i18n = &config.i18n;
     if let Some(client) = plan.mcp {
-        if install_mcp::existing_entry_is_session_aware(client, None, ENTRY_NAME) {
+        // The profile writes its own Claude Code bridge, so it has nothing to keep.
+        if config.skills_profile.is_none()
+            && install_mcp::existing_entry_is_session_aware(client, None, ENTRY_NAME)
+        {
             println!(
                 "{}",
                 i18n.text("cli-setup-mcp-keeping-the-existing-session-aware-entry")

@@ -43,7 +43,8 @@ que lê esta pasta; o Codex tem a sua versão.
 - A sessão abre no checkout do projeto (no caso de um cliente, no checkout desse cliente): a
   captura e a pesquisa vão para o projeto da pasta onde a sessão abriu.
 - O projeto vem do marker: `.ai\.ai-memory.toml`, ou `.ai-memory.toml` na raiz.
-- **Claude (MCP session-aware):** omitir `workspace`, `project` e `cwd` para o checkout atual.
+- **Claude, Codex e Grok**, com os hooks do ai-memory: omitir `workspace`, `project` e `cwd` para o
+  checkout atual. Se o servidor não reconhecer a sessão, passar os nomes lidos do marker.
 - Sem marker nem coordenadas confirmadas, dizer que o projeto não está confirmado e perguntar;
   nunca adivinhar nem confiar no último projeto ativo do servidor.
 - Ficar no projeto atual. `scopes` de outros projetos e `global=true` só quando o utilizador o

@@ -6,7 +6,8 @@ for cross-session continuity.
 
 **Choose project scope from the MCP client's identity support.**
 
-- **Session-aware MCP clients** that forward the real lifecycle-hook session id
+- **Session-aware MCP clients** (including Claude Code, Codex and Grok Build
+  with ai-memory hooks installed) that forward the real lifecycle-hook session id
   on every request should use automatic current-project routing. Omit `workspace`,
   `project`, and `cwd` for the current repository; pass explicit scope only when
   the user names a different project.

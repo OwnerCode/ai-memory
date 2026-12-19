@@ -39,8 +39,8 @@ captura e consulta.
 ## Âmbito do projeto
 
 - A sessão abre no checkout do projeto (no caso de um cliente, no checkout desse cliente).
-- **Cliente MCP estático:** passar `workspace` e `project` em todas as chamadas do projeto, lidos
-  do marker do checkout atual (`.ai\.ai-memory.toml`, ou `.ai-memory.toml` na raiz).
+- Omitir `workspace`, `project` e `cwd` para o checkout atual. Se o servidor não reconhecer a sessão,
+  passar os nomes lidos do marker (`.ai\.ai-memory.toml`, ou `.ai-memory.toml` na raiz).
 - Sem marker nem coordenadas confirmadas, dizer que o projeto não está confirmado e perguntar;
   nunca adivinhar nem confiar no último projeto ativo do servidor.
 - Ficar no projeto atual. `scopes` de outros projetos e `global=true` só quando o utilizador o

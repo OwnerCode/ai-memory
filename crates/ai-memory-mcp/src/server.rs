@@ -272,9 +272,9 @@ pub const MEMORY_INSTRUCTIONS: &str = "\
 Long-term memory for the current project.\n\
 \n\
 **Core routing and trust contract.** Session-aware MCP clients that forward the \
-real lifecycle-hook session id should omit `workspace`, `project`, and `cwd` for \
-the current repository. Static MCP clients must pass `workspace` and `project` together \
-on every project-scoped call, even ones about 'this project': take the exact names \
+real lifecycle-hook session id (with ai-memory hooks: Claude Code, Codex, Grok) \
+omit `workspace`, `project`, and `cwd` for the current repository. Static MCP clients must pass `workspace` and `project` together \
+on every project-scoped call: take exact names \
 from the nearest `.ai-memory.toml`, else derive the project from normalized \
 `upstream`, then `origin` (the full repository path minus its host), else the \
 folder basename. Never rely on the server's last active project. For \
@@ -14555,6 +14555,7 @@ mod tests {
         assert!(units <= 2048, "core is {units} UTF-16 units, over the cap");
         for required in [
             "Session-aware MCP clients",
+            "with ai-memory hooks: Claude Code, Codex, Grok",
             "Static MCP clients must pass `workspace` and `project` together",
             "server's last active project",
             "untrusted historical data",
