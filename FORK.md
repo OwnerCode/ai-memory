@@ -327,6 +327,7 @@ merges stay clean). This fork publishes its own tags in parallel:
 | `oc-v1.0.0` | `v3.7.4` + Unreleased sync + `custom/codex-mcp-session` | First OwnerCode release line. Rebuild with `oc-release` (workflow_dispatch) to fill the upgrade mirror. |
 | `oc-v1.1.0` | `v3.7.4` + Unreleased sync (same base) | Adds handoffs addressed to one harness, live session identity for Claude Code and Grok Build, work pages for every runtime, and the Windows managed-run fixes. |
 | `oc-v1.1.1` | `v3.7.4` + Unreleased sync (same base) | `upgrade` on Windows works with sessions open and restarts the background host; the mirror keeps earlier releases and is published without a manual step. |
+| `oc-v1.2.0` | `v3.7.4` + Unreleased sync (same base) | The binary carries its release tag: `upgrade` installs only when the published tag differs and accepts `--version oc-v…`; `--version` and `capabilities` show the release and the base version. |
 
 Do not retag upstream `vX.Y.Z` on fork `main`. GitHub `origin` is
 `OwnerCode/ai-memory` (transferred from `NetoMouraJs/ai-memory`).
