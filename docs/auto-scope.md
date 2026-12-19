@@ -117,10 +117,15 @@ A header template the client did not fill in (a value containing `{{`, `}}`
 or `$`, such as `{{session_id}}` or an unset `${VAR}`) counts as no header,
 and the next source in the table decides. Grok Build sends its documented
 `{{session_id}}` template literally on the first connection, so every Grok
-session would otherwise share one session key. `install-mcp --client grok`
-writes `${AI_MEMORY_HARNESS_SESSION_ID}` instead, which Grok expands from its
-launcher's environment; `ai-memory run grok` sets that variable to the session
-it launches.
+session would otherwise share one session key.
+
+A harness that names no session on its MCP requests, but lets a hook rewrite a
+tool's input, is covered by the native `pre-tool-use` hook: it adds the live
+session id to each ai-memory call as the reserved argument
+`_ai_memory_session_id`, and the server removes it before the tool runs. It
+ranks below the header and the `_meta` session, because a model can write an
+argument too. Grok Build uses it today; no launcher or MCP header is needed, and
+the id stays right after a `/new` or `/resume`.
 
 `per_session` reads from `session_id`; `per_actor` reads from both the
 qualified identity and `session_id`. In `per_actor`, a request that has identity but

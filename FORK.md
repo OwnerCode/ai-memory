@@ -169,27 +169,33 @@ Candidate for upstream. **On every upstream merge:** re-check
 
 ### `custom/grok-mcp-session`
 
-Grok Build 2.0.21 sends the documented `{{session_id}}` MCP header template
-literally on the first connection (it expands it only when the connection is
-remade inside a running session), sends no session in `_meta`, and gives
-stdio servers and `headers_helper` no `GROK_SESSION_ID`. It does expand
-`${VAR}` from its launcher's environment on the first connection, and the id
-passed with `-s` is the one its hooks report. So:
+**Server only.** `actor_session_header` drops an unfilled template (`{{…}}`,
+`${…}`, `$NAME`) in `X-Memory-Actor-Session-Id`; the caller falls back to the
+next session source, so the Grok sessions that send one literal no longer
+share it. Row 4l2 of `docs/security-boundaries.md` lists the adversarial test.
 
-- **Server.** `actor_session_header` drops an unfilled template (`{{…}}`,
-  `${…}`, `$NAME`) in `X-Memory-Actor-Session-Id`; the caller falls back to
-  the next session source, so the Grok sessions that send one literal no
-  longer share it.
-- **Run.** Every launch that selects the native session publishes it as
-  `AI_MEMORY_HARNESS_SESSION_ID` (`set_harness_session_env`, both the managed
-  and the offline spawn) and otherwise removes an inherited value.
-- **Install.** `install-mcp --client grok` writes
-  `X-Memory-Actor-Session-Id = "${AI_MEMORY_HARNESS_SESSION_ID}"`.
+The launcher variable and the Grok MCP header this branch also added were
+removed by `custom/hook-session-argument`. An MCP entry that still has the
+header is harmless: nothing sets the variable, so the server ignores it.
 
-Limit: a `/new` or `/resume` inside the Grok TUI keeps the launch's id in the
-header. Row 4l2 of `docs/security-boundaries.md` lists the adversarial test.
-Candidate for upstream. **On every upstream merge:** re-check
-`caller_hook_session_id`, the run spawn sites and `grok_upsert_mcp_server`.
+### `custom/hook-session-argument`
+
+One way for any harness to name its session on MCP calls, with no launcher, MCP
+header or per-session setup. The native `pre-tool-use` hook already receives
+the live session id; for a harness that applies a hook's `updatedInput` it
+answers with the same input plus `_ai_memory_session_id`.
+
+- **Server.** `attach_argument_session` removes the argument from every call
+  and uses it only when no header or `_meta` names a session. It knows no
+  harness.
+- **Hook.** `session_tool_input_reply` rewrites only ai-memory tools, never a
+  truncated input, and carries no permission decision. Adding a harness is one
+  arm in `names_session_through_tool_input`; today it lists Grok. Claude Code
+  and Codex keep the routes they have.
+
+It works however Grok is opened, and after `/new` and `/resume`. Candidate for
+upstream. **On every upstream merge:** re-check `call_tool`,
+`caller_hook_session_id` and the hook's reply paths.
 
 ### `custom/handoff-to-agent`
 
@@ -244,11 +250,10 @@ and accept one, both only when the operator asks; accepting takes the
 `handoff_id` and only batons addressed to Grok or to nobody. It never cancels,
 and orchestrated workers still only list.
 
-The server tells Grok apart only when it was launched with
-`ai-memory run grok`, which publishes `AI_MEMORY_HARNESS_SESSION_ID` for the
-MCP session header (`custom/grok-mcp-session`). Otherwise an addressed baton is
-refused with "this session is other", and the block tells Grok to say so. After
-`/new` or `/resume` inside Grok the header still names the launch session.
+The server tells Grok apart through its `pre-tool-use` hook
+(`custom/hook-session-argument`), however Grok was opened. Where that hook does
+not run (untrusted folder, hooks off) an addressed baton is refused with "this
+session is other", and the block tells Grok to say so.
 
 ### `custom/windows-managed-run`
 

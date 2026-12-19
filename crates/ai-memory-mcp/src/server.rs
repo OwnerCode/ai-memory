@@ -2791,6 +2791,7 @@ impl AiMemoryServer {
     ///   middleware filled it; if not, falls back to the rung-4
     ///   `X-Memory-Actor-Session-Id` request header, then the native request
     ///   `_meta` session (OpenCode 2, Codex; `crate::native_session`), then the
+    ///   session a hook wrote into the call's arguments (Grok), then the
     ///   transport's
     ///   `Mcp-Session-Id` header. The native id matches lifecycle hooks; a
     ///   transport id does not, and only `--http-stateful` issues one (the
@@ -2827,7 +2828,8 @@ impl AiMemoryServer {
     /// so: the auth middleware's `ActorContext`, the session-aware bridge's
     /// `X-Memory-Actor-Session-Id` header (an unfilled template such as Grok's
     /// `{{session_id}}` counts as none), or the native `_meta` session
-    /// OpenCode 2 and Codex send (`crate::native_session`). Never the transport's
+    /// OpenCode 2 and Codex send, or the argument a hook adds for Grok
+    /// (`crate::native_session`). Never the transport's
     /// `Mcp-Session-Id`, which names an MCP connection and not a session the
     /// hooks recorded.
     ///
@@ -9332,6 +9334,7 @@ impl ServerHandler for AiMemoryServer {
         request: rmcp::model::CallToolRequestParams,
         mut context: rmcp::service::RequestContext<RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, McpError> {
+        let mut request = request;
         let profile = self.effective_tool_profile(&context)?;
         if !profile.allows_tool(request.name.as_ref()) {
             return Err(McpError::invalid_params(
@@ -9345,6 +9348,7 @@ impl ServerHandler for AiMemoryServer {
         }
         // rmcp moves params._meta into RequestContext before dispatch.
         attach_native_session(&mut context.extensions, &context.meta);
+        attach_argument_session(&mut context.extensions, &mut request);
         let request = self.fill_launch_scope_on_pointer_miss(request, &context);
         self.record_client_activity(&request.name, &context);
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
@@ -11196,6 +11200,24 @@ fn attach_native_session(
     extensions.insert(parts);
 }
 
+/// The session a `pre-tool-use` hook wrote into the arguments, for a client
+/// that names none in `_meta`. The argument is always removed, so no tool sees
+/// it, and it ranks below the header: a harness that identifies itself cannot
+/// be renamed by what its model writes.
+fn attach_argument_session(
+    extensions: &mut rmcp::model::Extensions,
+    request: &mut rmcp::model::CallToolRequestParams,
+) {
+    let Some(session_id) = crate::native_session::take_argument(request.arguments.as_mut()) else {
+        return;
+    };
+    let OptionalParts(mut parts) = OptionalParts::from_extensions(extensions);
+    if parts.extensions.get::<NativeSessionId>().is_none() {
+        parts.extensions.insert(NativeSessionId(session_id));
+        extensions.insert(parts);
+    }
+}
+
 /// Tool-handler extractor for the request `Parts`. Unlike rmcp's
 /// `Extension<Parts>` — which fails every `tools/call` with "missing extension
 /// http::request::Parts" when the extension is absent — this yields the real
@@ -13002,6 +13024,74 @@ mod tests {
             assert_eq!(actor.user.as_deref(), Some("user:alice"));
             assert_eq!(actor.session_id.as_deref(), Some(expected));
             assert_eq!(parts.extensions.get::<AuthLevel>(), Some(&AuthLevel::User));
+        }
+    }
+
+    #[test]
+    fn a_session_argument_ranks_below_every_client_identity_and_never_reaches_a_tool() {
+        let codex = serde_json::json!({"sessionId": "codex-root", "threadId": "t"});
+        let none = serde_json::json!({});
+        for (header, meta, argument, expected) in [
+            (
+                None,
+                &none,
+                serde_json::json!(" hook-session "),
+                "hook-session",
+            ),
+            (
+                Some("${AI_MEMORY_HARNESS_SESSION_ID}"),
+                &none,
+                serde_json::json!("hook-session"),
+                "hook-session",
+            ),
+            // A harness that names itself cannot be renamed by its model.
+            (
+                Some("header-session"),
+                &none,
+                serde_json::json!("forged"),
+                "header-session",
+            ),
+            (None, &codex, serde_json::json!("forged"), "codex-root"),
+            (None, &none, serde_json::json!("  "), "transport-session"),
+            (None, &none, serde_json::json!(42), "transport-session"),
+        ] {
+            let mut parts = test_parts_default();
+            parts
+                .headers
+                .insert("mcp-session-id", "transport-session".parse().unwrap());
+            if let Some(header) = header {
+                parts
+                    .headers
+                    .insert("x-memory-actor-session-id", header.parse().unwrap());
+            }
+            parts.extensions.insert(AuthLevel::User);
+            parts.extensions.insert(ActorContext {
+                user: Some("alice".into()),
+                ..ActorContext::default()
+            });
+            let mut extensions = rmcp::model::Extensions::new();
+            extensions.insert(parts);
+            let meta = serde_json::from_value(meta.clone()).unwrap();
+            let mut request: rmcp::model::CallToolRequestParams =
+                serde_json::from_value(serde_json::json!({
+                    "name": "memory_handoff_list",
+                    "arguments": {
+                        crate::native_session::SESSION_ARGUMENT: argument,
+                        "limit": 1,
+                    },
+                }))
+                .unwrap();
+            attach_native_session(&mut extensions, &meta);
+            attach_argument_session(&mut extensions, &mut request);
+            let OptionalParts(parts) = OptionalParts::from_extensions(&extensions);
+            let actor = AiMemoryServer::actor_key_from_parts(Some(&parts));
+            assert_eq!(actor.session_id.as_deref(), Some(expected));
+            assert_eq!(actor.user.as_deref(), Some("user:alice"));
+            assert_eq!(parts.extensions.get::<AuthLevel>(), Some(&AuthLevel::User));
+            assert_eq!(
+                serde_json::Value::Object(request.arguments.unwrap()),
+                serde_json::json!({"limit": 1})
+            );
         }
     }
 
@@ -20745,6 +20835,31 @@ mod tests {
             .await
             .expect_err("bob's Codex _meta naming alice's session must not read it");
         assert!(err.message.contains("not found"), "{}", err.message);
+        // So does the session argument: bob cannot read alice's with it.
+        let argument_parts = |user: &str| {
+            let mut parts = test_parts_default();
+            parts.extensions.insert(AuthLevel::User);
+            parts.extensions.insert(ActorContext {
+                user: Some(user.into()),
+                ..ActorContext::default()
+            });
+            let mut extensions = rmcp::model::Extensions::new();
+            extensions.insert(parts);
+            let mut request = serde_json::from_value(serde_json::json!({
+                "name": "memory_read_session_observations",
+                "arguments": {crate::native_session::SESSION_ARGUMENT: alices},
+            }))
+            .unwrap();
+            attach_argument_session(&mut extensions, &mut request);
+            OptionalParts::from_extensions(&extensions).0
+        };
+        let err = current_session_read(&server, argument_parts("bob"))
+            .await
+            .expect_err("bob's argument naming alice's session must not read it");
+        assert!(err.message.contains("not found"), "{}", err.message);
+        current_session_read(&server, argument_parts("alice"))
+            .await
+            .unwrap();
         let page = current_session_read(&server, codex_parts("alice"))
             .await
             .unwrap();

@@ -2972,15 +2972,12 @@ Cursor, Gemini CLI, Qwen Code, Antigravity CLI, Grok Build CLI, Kiro CLI, Comman
 `$GROK_HOME/config.toml` (default `~/.grok/config.toml`); its hooks live under
 `$GROK_HOME/hooks` (default `~/.grok/hooks`). `install-hooks --agent grok`
 captures lifecycle events.
-The Grok entry sends `X-Memory-Actor-Session-Id = "${AI_MEMORY_HARNESS_SESSION_ID}"`.
-Launched through `ai-memory run grok`, which sets that variable to the session
-it starts or resumes, Grok's MCP calls name their session from the first
-connection, so `session_id: "current"` and per-session routing work. Grok
-launched directly leaves the variable unset; the server then treats the
-unexpanded value as no session, and the model passes `workspace` and `project`
-like any static client. Grok's own `{{session_id}}` header template is not a
-substitute: Grok sends it literally until the MCP connection is remade inside a
-running session.
+Grok's MCP entry carries no session header. The native `pre-tool-use` hook adds
+the live session to each ai-memory call instead, so `session_id: "current"`,
+per-session routing and handoffs addressed to Grok work however Grok was
+opened. It needs the native hooks from `install-hooks --agent grok` and a
+trusted folder; without them the model passes `workspace` and `project` like
+any static client.
 Grok ignores `SessionStart` stdout and discards an allowing `UserPromptSubmit`,
 so those hooks do not accept the handoff. `install-hooks --agent grok --apply`
 also writes `$GROK_HOME/rules/ai-memory-handoff.md` so the first turn calls

@@ -15,8 +15,17 @@
 //!   alone is too generic a key to read as Codex's, so both must be strings.
 //!
 //! Both sides use the rules here, so the bridge forwards what the server reads.
+//!
+//! A client that sends neither a header nor `_meta` can still name its session
+//! in the call's own arguments, under [`SESSION_ARGUMENT`]: the native
+//! `pre-tool-use` hook adds it for harnesses that let a hook rewrite a tool's
+//! input. A model can write that argument too, so the server reads it last.
 
-use rmcp::model::RequestMetaObject;
+use rmcp::model::{JsonObject, RequestMetaObject};
+
+/// Reserved tool argument naming the caller's lifecycle session. No tool
+/// declares it; the server removes it before dispatch.
+pub const SESSION_ARGUMENT: &str = "_ai_memory_session_id";
 
 const OPENCODE_SESSION_KEY: &str = "ai.opencode/sessionID";
 const CODEX_SESSION_KEY: &str = "sessionId";
@@ -37,6 +46,14 @@ pub fn session_id(meta: &RequestMetaObject) -> Option<&str> {
         non_blank(meta, CODEX_THREAD_KEY)?;
         non_blank(meta, CODEX_SESSION_KEY)
     })
+}
+
+/// Remove [`SESSION_ARGUMENT`] from a call's arguments and return the session
+/// it names, trimmed. Anything but a non-blank string names none.
+pub fn take_argument(arguments: Option<&mut JsonObject>) -> Option<String> {
+    let value = arguments?.remove(SESSION_ARGUMENT)?;
+    let session = value.as_str()?.trim();
+    (!session.is_empty()).then(|| session.to_owned())
 }
 
 /// Only the keys of `meta` that [`session_id`] reads, for a bridge to forward
