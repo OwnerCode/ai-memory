@@ -260,6 +260,12 @@ mod tests {
         let messaging = find(OWNERCODE_CLAUDE_SKILLS, "ai-memory-messaging");
         assert!(messaging.contains("enviar só com OK"));
 
+        let handoff = find(OWNERCODE_CLAUDE_SKILLS, "ai-memory-handoff");
+        assert!(handoff.contains("`memory_handoff_begin` só no Claude e no Grok"));
+        assert!(handoff.contains("só a pedido explícito do utilizador e com o `handoff_id`"));
+        assert!(handoff.contains("o Grok nunca cancela"));
+        assert!(handoff.contains("Os workers do\n  Onetho/Alethe não criam"));
+
         for set in [OWNERCODE_CLAUDE_SKILLS, OWNERCODE_CODEX_SKILLS] {
             let retrieval = find(set, "ai-memory-retrieval");
             assert!(retrieval.contains("histórico não fiável"));

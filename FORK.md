@@ -237,6 +237,19 @@ session summary.
   `GET /handoff`, so that setting covers it too.
 - Cursor mentions removed; Grok follows the Claude variants it reads.
 
+### `custom/grok-handoffs`
+
+Text-only change to the ownercode handoff block: Grok may now create a handoff
+and accept one, both only when the operator asks; accepting takes the
+`handoff_id` and only batons addressed to Grok or to nobody. It never cancels,
+and orchestrated workers still only list.
+
+The server tells Grok apart only when it was launched with
+`ai-memory run grok`, which publishes `AI_MEMORY_HARNESS_SESSION_ID` for the
+MCP session header (`custom/grok-mcp-session`). Otherwise an addressed baton is
+refused with "this session is other", and the block tells Grok to say so. After
+`/new` or `/resume` inside Grok the header still names the launch session.
+
 ## Fork releases
 
 Upstream keeps `vX.Y.Z` (and `Cargo.toml` / `--version` stay on that number so
