@@ -287,6 +287,21 @@ three; drop each one once it is fixed there.
 - A `.cmd` launcher cannot take the multi-line packet as an argument, and the
   spawn failed. The packet is now skipped with a notice.
 
+### `custom/upgrade-restarts-service`
+
+`ai-memory upgrade` on Windows no longer needs a manual `service stop` and
+`service start`, nor any session closed:
+
+- **Swap first, then restart.** The swap works while the host runs, so the host
+  is restarted through the new binary only once that is in place, and only when
+  it was running. A failed download or swap leaves it serving.
+- **No fixed `.old`.** A session open since the previous upgrade still runs
+  `ai-memory.old`, which Windows will neither delete nor replace, so the next
+  upgrade failed with "Access is denied". It now takes the next free name and
+  deletes the images nothing runs any more. Sessions are never terminated.
+
+systemd and launchd units still need a manual restart.
+
 ## Fork releases
 
 Upstream keeps `vX.Y.Z` (and `Cargo.toml` / `--version` stay on that number so
