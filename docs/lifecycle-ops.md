@@ -11,7 +11,7 @@ on a homelab box where mistakes are harder to undo.
 | `purge-project --confirm` | ✅ yes | the one project's data, **plus** any observation stamped into a different project by one of this project's sessions (cascades regardless of the observation's own `project_id`), and it nulls (does not delete) the session reference on any handoff in a different project that this project's sessions authored or accepted | no | Deletes the UUID-namespaced wiki root and raw workstream segments. Refuses with `409` while a managed workstream under the project holds a live run lease; `--force` overrides. Logical delete by default; `--compact` additionally rebuilds the FTS indexes and `VACUUM`s (see below). Without `--confirm` it previews the same counts, including the cross-project ones, before refusing (see below). |
 | `purge-session --session-id --confirm` | ✅ yes | the one session's data, **plus** any observation stamped into a different project by this session (cascades regardless of the observation's own `project_id`), and it nulls (does not delete) the session reference on any handoff in a different project that this session authored or accepted | no | Deletes one session by UUID: its row, its observations, the handoffs it **authored**, its `sessions/<id>.md` page and every superseded version, their embeddings, and its auto-improve runs. Strictly scoped: a session that does not belong to the named workspace/project is a `404` and nothing is deleted. Handoffs the session only *accepted* are kept: that text belongs to the session that wrote it. Logical delete by default; `--compact` additionally rebuilds the FTS indexes and `VACUUM`s (see below). Without `--confirm` it previews the same counts, including the cross-project ones, before refusing (see below). |
 | `handoffs --expire-all --confirm` | ✅ yes | no (state change only) | no (but nothing is destroyed) | Marks every **open** handoff in the scope `expired` so it stops being offered to an agent. Rows, summaries and provenance are kept and stay visible in the audit log. Unlike the automatic sweep it does **not** spare manual handoffs or ones from another directory. A leftover backlog is made of exactly those, so honouring the exemptions would clear nothing. `--older-than-days N` keeps recent batons. Owner-scoped: never touches another user's baton. |
-| `rename-project --from --to` | ✅ yes | no | yes (rename back) | Updates `projects.name` and re-resolves links naming the old or new project coordinate. The on-disk dir is keyed by `project_id` (UUID), so the rename never moves a file. |
+| `rename-project --from --to` | ✅ yes | no | yes (rename back) | Updates `projects.name` and re-resolves links naming the old or new project coordinate. The on-disk dir is keyed by `project_id` (UUID), so the rename never moves a file. Refuses reserved scopes (`_global`, `_profile`, `_profile.<user id>`) in both directions. |
 | `repair-split --project-id --from-project-id` | ✅ yes | no | partly (rename back; the identity stays moved) | Moves an empty project's repository identity onto the project holding the checkout's sessions and archives the empty one (#1993). Refuses when the empty one has sessions, pages or a live run. |
 | `/admin/rename-workspace` | ✅ yes | no | yes (rename back) | Updates `workspaces.name` and re-resolves links naming the old or new workspace name; refreshes `_meta.md` scope manifests and checkpoints the wiki tree. Refuses the `default` workspace. |
 | `/admin/delete-workspace` | ✅ yes | the workspace and every child project, **plus** any observation stamped into a different workspace by one of this workspace's sessions (cascades regardless of the observation's own `workspace_id`), and it nulls (does not delete) the session reference on any handoff in a different workspace that this workspace's sessions authored or accepted | no | Runs `purge_workspace` admission first, deletes SQLite rows in one cascade, removes the UUID-keyed workspace directory and managed-workstream raw segments, reports filesystem partial failures, and dispatches mirror notification after durable work. Logical delete by default; `"compact": true` additionally rebuilds the FTS indexes and `VACUUM`s (see below). `"dry_run": true` previews the same counts, including the cross-workspace ones, without deleting anything (see below). |
@@ -20,7 +20,7 @@ on a homelab box where mistakes are harder to undo.
 | `move-session <id> --to --confirm` | ✅ yes | no | yes (move it back) | Re-stamps one session (or every session touching `--from-project`) into another project: `sessions`, `observations`, its `handoffs`, consolidation jobs and map-reduce checkpoints, auto-improve runs/claims, profile prompt candidates, ingest keys, its `retrieval_history` rows and its `sessions/<id>.md` page (along with its page feedback, query signals, entity links, and resolved page links under `--pages move`), one transaction per session; the page file moves with it (`--pages move`, default) or is retired for regeneration. Without `--confirm` it is a real dry run (rolled back). Refuses with `409` an open session or a pending consolidation job unless `--force`. |
 | `backfill-session-summaries --ended-before-days N [--confirm]` | ✅ yes | writes rule-based `sessions/<id>.md` pages, their session summary pointers and observation watermarks | no (a later consolidation or end replaces the pointer; raw capture stays until the forget sweep) | Preview by default: a bounded, read-only selection. Only `--confirm` writes, one per-session CAS; sessions whose capture, page or eligibility changed after selection are skipped. Root-only in multi-user mode. |
 | `repair-backfill-timestamps --project --confirm` | ✅ yes | no | yes, if the operator kept the audit row or the CLI's before/after report (nothing else) | Corrects `sessions.started_at`/`ended_at` for sessions an older `backfill` imported before it carried the transcript's own event time. The CLI reads the operator's local transcripts read-only and posts candidate `(session_id, started_at, ended_at)` tuples to `POST /admin/repair-session-times`, which validates each one against `(workspace, project)` (a candidate outside that scope is `not_found` and untouched), only rewrites a row whose `started_at` postdates the candidate's own end (`not_flattened` otherwise, so a correctly hook-captured session or a re-run is a no-op), refuses negative/inverted/future-dated times, and never assigns an end time to a session still open. Without `--confirm` the server validates and reports inside a rolled-back transaction, so it is a real dry run; a confirmed run writes one `audit_log` row per request with the before/after times. Touches only the two timestamp columns of rows already in scope; `observations` and pages (including the session's own page frontmatter) are untouched. |
-| `backup --to` | ✅ yes | no | n/a | Streams a gzipped tarball from the server's online `sqlite3 .backup` plus the wiki tree. Safe alongside the live writer. |
+| `backup --to` | ✅ yes | no | n/a | Streams a gzipped tarball of the SQLite snapshot and wiki tree. The database stays writable, but hooks can wait for ledger appends during staging. |
 | [`forget-sweep` raw observation pass](#backfill-session-summaries) | ✅ yes | old observations from sessions with a live summary in this project | only from a prior backup | Off by default. `--dry-run` reports `observations_prunable`. |
 | `forget-sweep` event-ledger pass (`[decay] ledger_retention_months`) | ✅ yes | old hook event ledger *files* (`log-YYYY-MM.md`) from disk, nothing in the database | no ai-memory command restores a ledger (`restore-page` restores pages only); the content stays in the wiki's git history when a checkpoint captured it, recoverable with plain git until the repository is compacted | **Off by default** (`0`). Runs inside the forget sweep, so `--dry-run` previews it: the report lists `ledgers_prunable` and `ledger_bytes_prunable`. Online through the admin API. Only a file whose name is `log-YYYY-MM.md` **and** whose content opens with a ledger hook entry qualifies; `log.md`, the current month and the previous month are never deleted, whatever the setting. Each removal consults the blocking admission chain (`delete_event_ledger` op); a `reject`-policy webhook keeps the file and the report counts it in `ledgers_undeleted`. |
 | `forget-sweep` token-call tool pass (`[decay] token_call_tool_retention_days`) | ✅ yes | tool reference rows (`token_call_tools`) of old calls in closed sessions; `token_calls` and `session_usage` totals stay intact | no | **Off by default** (`0`). Runs inside the forget sweep, so `--dry-run` previews it: the report lists `token_call_tools_prunable`. Prunes only closed sessions in the selected workspace/project in bounded `observation_prune_batch` transactions. |
@@ -264,7 +264,7 @@ Every project's data lives under an isolated, UUID-keyed root on disk:
 │       ├── gotchas/
 │       ├── sessions/
 │       ├── _rules/
-│       ├── _meta.md             # project name, path, optional identity keys
+│       ├── _meta.md             # project name, path, optional identity keys (reserved: not a page path)
 │       ├── log-YYYY-MM.md      # rolling event log, one file per month
 │       └── bootstrap.md
 └── <other_workspace_id>/
@@ -413,7 +413,8 @@ What happens:
 1. Look up `(workspace_id, project_id)` by current name. 404 on
    miss.
 2. Validate the new name: non-empty, no `/`, no leading/trailing
-   whitespace. 422 on bad input.
+   whitespace. Neither the current nor the new name may be a reserved
+   scope (`_global`, `_profile`, `_profile.<user id>`). 422 on bad input.
 3. `UPDATE projects SET name = ? WHERE id = ?`. UNIQUE-violation on
    the `(workspace_id, name)` index → 422 with "name taken".
    In the same transaction, re-resolve links that name the old or new project
@@ -435,10 +436,17 @@ link. A direct `/admin/rename-project` request cannot update other machines'
 client registries; the next successful managed `run` from a checkout refreshes
 its link.
 
+Reserved scopes (`_global`, `_profile`, `_profile.<user id>`) cannot be
+renamed away or used as a destination (`422`): lookups find them strictly
+by name, and `default/_global` is read-open by construction even when a
+project row carries `access_mode = 'restricted'`. Renaming `_global` away
+would strand global preferences, and renaming a restricted project onto it
+would make its pages readable by everyone (#3017).
+
 Failure modes:
 
 - **`to` name already exists in this workspace** → 422.
-- **`to` invalid (empty, slash, whitespace)** → 422.
+- **`to` invalid (empty, slash, whitespace), or `from` or `to` a reserved `_global` / `_profile*` scope** → 422.
 - **Source `from` not found** → 404.
 - **Manifest refresh/checkpoint failed after commit** → 200 with
   `manifest_warning`; the SQL rename remains committed and startup manifest
@@ -1395,8 +1403,10 @@ What happens on the server:
    A blocking worker then holds the git adapter lock to pause ledger appends
    and checkpoints, takes a SQLite online-backup snapshot, and stages it with
    the wiki tree (including git history) in a private uncompressed tar file.
-   Page mutations stay paused until staging finishes; DB-only capture can
-   continue through the writer actor.
+   The copy reads one SQLite snapshot, so commits by the live writer do
+   not restart it. Later commits stay out of the backup. The WAL can grow
+   until the database copy finishes and releases its read transaction.
+   Page mutations stay paused until staging finishes.
 2. The locks are released before compression. The server gzips the staged tar
    off the async runtime. `<data_dir>/config.toml` is included when present.
 3. Response body IS the gzipped tarball
@@ -1408,7 +1418,13 @@ and git commands during a backup: they do not participate in those locks.
 Config edits and hook ledger appends are not atomic transactions with DB
 capture; the backup does not turn them into one. Staging needs temporary disk
 space for the database and an uncompressed archive, plus the compressed output.
-A cancelled request keeps the locks until its staging worker really finishes.
+Allow time for staging when scheduling a large backup. There is no fixed
+time limit: the copy takes as long as the database's size needs. Hook
+processing can wait on the ledger lock, and events may accumulate in the
+client spool. Prefer a quiet period for large stores. When the request goes
+away (the client is stopped or disconnects), the worker stops at its next
+check, between SQLite copy steps or before it stages the wiki tree, and
+releases the locks. A wiki tree already being staged finishes first.
 
 The CLI replaces `--to` after receiving the full response and checking its gzip
 signature. An interrupted download or a body without that signature keeps the

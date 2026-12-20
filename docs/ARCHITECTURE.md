@@ -127,7 +127,9 @@ from hook paths.
    never delivered a `SessionEnd` (crashed harness, closed terminal) is ended
    by the maintenance tick when `[sessions] idle_end_after_hours` is set, with
    the tick's own page write, the consolidation job and the lifecycle-only
-   handoff release — no additional handoff from the tick. The page write is
+   handoff release — no additional handoff from the tick. Both end paths
+   leave the session open if an observation is newer than the last activity
+   seen at selection, even if the digest includes it. The page write is
    conditional on the page version the selection captured in its own
    statement, and the end stamp is a CAS on `ended_at IS NULL` that also
    re-verifies the session's observation count (the digest's population) and
@@ -151,8 +153,19 @@ from hook paths.
    that summary into a richer durable page or fans out into a
    multi-page batch under `concepts/`, `decisions/`, `gotchas/`. Consolidation
    prompts preserve the source material's dominant natural language and ask
-   the model to connect related pages with path-based wikilinks. The default
-   single-page and batch prompts lead the user content with their stable
+   the model to connect related pages with path-based wikilinks. The existing
+   titles block pairs each title with its project-relative path. A title
+   and path that do not fit the block's budget are omitted together.
+   When the model still links a page by its title (`[[Rotate service logs]]`),
+   consolidation and auto-improve point the link at that page's path and keep
+   the original label, or the title if there is no label. A query or fragment
+   stays on the link, so `[[Rotate service logs#restart|steps]]` becomes
+   `[[procedures/rotate-logs.md#restart|steps]]`. An existing path takes
+   precedence. The title must identify exactly one page in the project
+   or one other page of the same batch or review. A link stays pending if
+   the title is unknown or ambiguous, or if the path would point elsewhere
+   as a wikilink (for example, a filename containing a literal `#`).
+   The default single-page and batch prompts lead the user content with their stable
    blocks (the fixed batch text, meaning header + field schema, and the
    project instructions), followed by the current body / slot and title state, and
    only then the session id and observation dump, so providers with prefix
@@ -343,8 +356,12 @@ sends `profile_digest=0` after the first, which also stops the notice.
 defaults to five entries; `recent_sessions_limit` raises that limit up to 50.
 `memory_handoff_list` names the session as `newer_unended_session` when it is
 newer than every open handoff. `memory_read_session_observations` without a
-`session_id` reads from the same ordering: the newest other session in the
-caller session's cwd, then the newest other session in the scope.
+`session_id` looks at the 16 most recently active sessions in the last 30
+days. It prefers the newest other session in the caller's working directory,
+then the newest other session in the scope. A client that forwards its hook
+session id gets that preference as soon as the session row records its cwd,
+even before the first prompt. If no other session has recent work, the tool
+falls back to the latest completed session other than the caller's.
 
 **Session-start project brief:** when the project's marker sets
 `[briefing] inject_on_session_start`, `GET /handoff` appends a brief of the
@@ -716,7 +733,7 @@ prunable rather than only after it ages in place.
 | `observations_cjk_fts` | Derived unigram/bigram companion for unspaced CJK observation text and its normalized Arabic-script runs; V114 rebuilds the rows of Arabic text stored before #2426 (#2439). It follows the same transactional write, scope, owner-visibility, raw fallback, timeline, and session-vote boundaries as `observations_fts`. |
 | `workstreams`, `managed_runs`, `workstream_native_sessions` | Optional lease state plus per-harness native source and delivery cursors for `ai-memory run`. |
 | `workstream_events`, `workstream_events_fts` | Append-only normalized visible transcript events and full-text search; immutable sanitized source batches also live under `raw/workstreams/`. |
-| `links` | Wikilink / markdown cross-references. `to_page_id` (a global PageId) is nullable for unresolved forward links. `to_workspace` / `to_project` carry a cross-project scope (NULL = the source page's own project). |
+| `links` | Wikilink / markdown cross-references. `to_page_id` (a global PageId) is nullable for unresolved forward links. `to_workspace` / `to_project` carry a cross-project scope (NULL = the source page's own project). A bare Markdown link on a nested page stores the root or the sibling page it resolves to; when a page appears or disappears, the writer re-extracts the links of the same-project pages that depend on it in that transaction (`relink.rs`, #2954). |
 | `handoffs` | Typed cross-agent handoff records (open / accepted / expired). V101 `manual` marks a `memory_handoff_begin` handoff, which may now carry the caller's own session (#2014); a row with `manual = 1` or no `from_session_id` is manual: project-wide for cwd matching, preferred at delivery, and never refreshed or swept as an automatic baton. |
 | `page_embeddings` | Optional vector rows for latest pages, with `(provider, model, dim)` denormalised so hybrid search can ignore stale vectors after an embedding config change and report missing-embedding diagnostics. |
 | `page_feedback` | Append-only `memory_feedback` signals (`helpful` / `not_helpful` / `stale` / `wrong`) keyed by page *version*, with an optional sanitized reason and `salience_after`. Source of truth for the derived `pages.salience`; the lint pass reads unresolved stale/wrong rows joined against `is_latest = 1`, so a rewrite retires the finding. |
@@ -990,7 +1007,10 @@ server. The server therefore keeps the same auth, scope resolver, and tool handl
 HTTP clients. Its upstream leg runs on an older MCP revision, so the bridge
 restores the `resultType: "complete"` field the 2026-07-28 revision requires on
 the `tools/list` and `tools/call` results it forwards; rmcp drops it again for a
-stdio client on an older revision. It has two modes, chosen by the entry that launches it:
+stdio client on an older revision. When a stdio client cancels a tool list or
+call, the bridge stops waiting and lets rmcp cancel the matching upstream
+request. Cancellation does not undo work the server already performed.
+The bridge has two modes, chosen by the entry that launches it:
 
 - session-aware (Claude Code, `install-mcp --client claude-code
   --session-aware`, and every Claude Code entry on a token-file install; and

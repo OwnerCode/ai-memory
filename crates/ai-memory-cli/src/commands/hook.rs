@@ -45,7 +45,7 @@ use super::hook_capture::{
 };
 use super::hook_drain_process;
 use super::hook_spool;
-use super::path_util::{home_dir, strip_windows_verbatim_prefix};
+use super::path_util::{create_private_dir, home_dir, strip_windows_verbatim_prefix};
 
 // All drain/handoff timings default to the current short values and can be
 // overridden by whole-minute env vars for very high-latency or large-backlog
@@ -56,6 +56,9 @@ const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_HANDOFF_TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_START_BUDGET: Duration = Duration::from_secs(3);
 const DEFAULT_BACKGROUND_DRAIN_BUDGET: Duration = Duration::from_secs(5 * 60);
+/// The one direct delivery attempt for an event the spool could not take
+/// (#2952): within the per-event hook budget (invariant #5).
+const UNSPOOLED_DELIVERY_TIMEOUT: Duration = Duration::from_millis(200);
 const MAX_OVERRIDE_MINUTES: u64 = 60;
 
 const DRAIN_TIMEOUT_ENV: &str = "AI_MEMORY_HOOK_DRAIN_TIMEOUT_MINUTES";
@@ -405,10 +408,13 @@ fn dispatch_backfill_close(
         .filter(|cwd| !cwd.is_empty())
         .map_or_else(String::new, |cwd| format!("&cwd={}", url_encode(cwd)));
     let base = server_url.trim_end_matches('/');
-    let event_url = format!(
-        "{base}/hook?event=session-end&agent={agent}&session_id={session_id}{cwd_qs}",
-        agent = candidate.agent_kind.as_str(),
-        session_id = url_encode(&candidate.session_id),
+    let event_url = hook_url(
+        base,
+        &format!(
+            "/hook?event=session-end&agent={agent}&session_id={session_id}{cwd_qs}",
+            agent = candidate.agent_kind.as_str(),
+            session_id = url_encode(&candidate.session_id),
+        ),
     );
     let spool = hook_spool::spool_dir(dd);
     let entry = hook_spool::entry_for(event_url, payload, auth_token, oidc_present);
@@ -471,6 +477,9 @@ fn stored_session_id(data_dir: &Path, agent: AgentKind) -> Option<String> {
 
 fn store_session_id(data_dir: &Path, agent: AgentKind, session_id: &str) {
     let path = session_id_state_path(data_dir, agent);
+    if let Some(parent) = path.parent() {
+        let _ = create_private_dir(parent);
+    }
     let _ = ai_memory_wiki::write_atomic(&path, format!("{session_id}\n").as_bytes());
 }
 
@@ -592,7 +601,7 @@ fn record_project_brief_state(path: &Path, routing_qs: &str) {
     let Some(parent) = path.parent() else {
         return;
     };
-    if routing_qs.len() > PROJECT_BRIEF_STATE_MAX_BYTES || fs::create_dir_all(parent).is_err() {
+    if routing_qs.len() > PROJECT_BRIEF_STATE_MAX_BYTES || create_private_dir(parent).is_err() {
         return;
     }
     let _ = fs::write(path, routing_qs);
@@ -630,7 +639,7 @@ fn mark_inbox_notice_shown(path: &Path, notice: &str) {
     let Some(parent) = path.parent() else {
         return;
     };
-    if fs::create_dir_all(parent).is_err() {
+    if create_private_dir(parent).is_err() {
         return;
     }
     let bounded = &notice.as_bytes()[..notice.len().min(INBOX_NOTICE_STATE_MAX_BYTES)];
@@ -659,7 +668,7 @@ fn mark_attach_superseded_shown(path: &Path) {
     let Some(parent) = path.parent() else {
         return;
     };
-    if fs::create_dir_all(parent).is_err() || fs::write(path, b"1").is_err() {
+    if create_private_dir(parent).is_err() || fs::write(path, b"1").is_err() {
         return;
     }
     prune_to_newest_files(parent, path, MAX_BRIEFED_MARKERS);
@@ -771,18 +780,18 @@ async fn sync_attached_claude_transcript(
     } else {
         ai_memory_core::WorkstreamCheckpoint::default()
     };
-    let max_pages = if complete {
+    let mut window = super::transcript_capture::PageWindow::new(if complete {
         MAX_ATTACH_PAGES_PER_SESSION_END
     } else {
         MAX_ATTACH_PAGES_PER_STOP
-    };
+    });
     let capture = super::transcript_capture::TranscriptCapture::for_checkout(data_dir, cwd_path);
     let mut capture_state = capture.session_state();
     let mut last_advanced_cursor = poll.source_cursor;
     let mut losses = Vec::new();
     let mut pages = 0_usize;
 
-    while pages < max_pages {
+    while window.allows(pages) {
         pages += 1;
         let exported = match last_advanced_cursor.as_deref() {
             Some(cursor) => {
@@ -821,11 +830,15 @@ async fn sync_attached_claude_transcript(
                         losses.push(loss);
                     }
                 }
-                let is_final_page = !page.has_more || pages >= max_pages;
+                let is_final_page = window.is_last(pages, page.has_more, &page.transcript.events);
                 if complete && is_final_page && page.has_more {
                     let note = "native transcript import reached the per-hook window limit; cursor advanced and remaining events remain in the native transcript".to_string();
                     if !losses.contains(&note) {
                         losses.push(note);
+                    }
+                    let split = super::transcript_capture::SPLIT_TOOL_TURN_LOSS.to_string();
+                    if window.split_tool_turn() && !losses.contains(&split) {
+                        losses.push(split);
                     }
                 }
                 let events = capture
@@ -980,7 +993,7 @@ fn mark_briefed(path: &Path) {
     let Some(parent) = path.parent() else {
         return;
     };
-    if fs::create_dir_all(parent).is_err() || fs::write(path, b"").is_err() {
+    if create_private_dir(parent).is_err() || fs::write(path, b"").is_err() {
         return;
     }
     prune_to_newest_files(parent, path, MAX_BRIEFED_MARKERS);
@@ -1438,7 +1451,7 @@ fn antigravity_conversation_start_marker(
 /// case is a repeated start, never a lost one).
 fn claim_conversation_start(marker: &Path) -> bool {
     if let Some(parent) = marker.parent() {
-        let _ = fs::create_dir_all(parent);
+        let _ = create_private_dir(parent);
     }
     match fs::OpenOptions::new()
         .write(true)
@@ -1464,7 +1477,12 @@ const MAX_ANTIGRAVITY_TRANSCRIPT_CURSORS: usize = 256;
 const MAX_ANTIGRAVITY_TRANSCRIPT_CURSOR_BYTES: u64 = 16 * 1024;
 /// Filesystem work for transcript recovery must not hold up the harness. A
 /// timeout leaves the cursor untouched, so the next hook retries the read.
+#[cfg(not(test))]
 const ANTIGRAVITY_TRANSCRIPT_READ_BUDGET: Duration = Duration::from_millis(100);
+// A late transcript worker defers prompts to the next hook. Give ordering
+// tests room for CI scheduling. The deadline test passes its own short budget.
+#[cfg(test)]
+const ANTIGRAVITY_TRANSCRIPT_READ_BUDGET: Duration = Duration::from_secs(5);
 
 /// `<data_dir>/hook-state/antigravity-transcripts/<conversationId>.json`.
 fn antigravity_transcript_cursor_path(data_dir: &Path, conversation: &str) -> PathBuf {
@@ -1960,7 +1978,7 @@ fn unix_now_secs() -> u64 {
 /// failed write only means the request is not delivered.
 fn mark_recap_pending(path: &Path) {
     if let Some(parent) = path.parent()
-        && fs::create_dir_all(parent).is_ok()
+        && create_private_dir(parent).is_ok()
     {
         let _ = fs::write(path, unix_now_secs().to_string());
     }
@@ -2202,8 +2220,7 @@ fn hermes_profile_marker_cwd(runtime_env: &RuntimeEnv, profile: Option<&str>) ->
 pub async fn run(data_dir: Option<PathBuf>, args: HookArgs) -> anyhow::Result<()> {
     if AgentKind::from_wire(&args.agent) == AgentKind::AntigravityCli && args.event == "statusline"
     {
-        let mut stdin_bytes = Vec::new();
-        std::io::stdin().read_to_end(&mut stdin_bytes).ok();
+        let stdin_bytes = read_capped_stdin(std::io::stdin());
         let runtime_env = RuntimeEnv::from_process();
         let dd = resolve_data_dir_with(data_dir.as_deref(), &runtime_env);
         let code = run_antigravity_statusline(
@@ -2218,8 +2235,7 @@ pub async fn run(data_dir: Option<PathBuf>, args: HookArgs) -> anyhow::Result<()
         }
         return Ok(());
     }
-    let mut payload = String::new();
-    std::io::stdin().read_to_string(&mut payload).ok();
+    let payload = read_capped_stdin_string(std::io::stdin());
     let mut stdout = std::io::stdout();
     run_with_payload(
         data_dir,
@@ -2229,6 +2245,28 @@ pub async fn run(data_dir: Option<PathBuf>, args: HookArgs) -> anyhow::Result<()
         spawn_background_drainer,
     )
     .await
+}
+
+/// Cap on hook stdin. It matches the spool entry cap, because a payload past
+/// that size can be written to the spool but never read back, so the front
+/// door refuses to allocate for it instead of reading it whole and failing
+/// later.
+const MAX_HOOK_STDIN_BYTES: u64 = super::hook_spool::MAX_SPOOL_ENTRY_BYTES;
+
+/// Read hook stdin as bytes, bounded by [`MAX_HOOK_STDIN_BYTES`].
+fn read_capped_stdin<R: std::io::Read>(reader: R) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let _ = reader.take(MAX_HOOK_STDIN_BYTES).read_to_end(&mut buf);
+    buf
+}
+
+/// Read hook stdin as a string, bounded by [`MAX_HOOK_STDIN_BYTES`].
+fn read_capped_stdin_string<R: std::io::Read>(reader: R) -> String {
+    let mut payload = String::new();
+    let _ = reader
+        .take(MAX_HOOK_STDIN_BYTES)
+        .read_to_string(&mut payload);
+    payload
 }
 
 /// Observe an Antigravity CLI `statusLine` payload on stdin, update the
@@ -2671,6 +2709,7 @@ where
         payload = serde_json::to_string(&json)?;
     }
     let (payload_cwd, canonical_session_id) = hook_context(&args.agent, &json);
+    let reported_cwd = reported_command_cwd(agent_kind, &json);
     // Hermes reports its own process cwd on every event, which for a gateway
     // is wherever the gateway started. The session's working directory is
     // `terminal.cwd`, which Hermes exports to hooks as `TERMINAL_CWD`, so that
@@ -2735,20 +2774,34 @@ where
     }
     let policy_cwd = tool_routing_cwd.or(payload_cwd);
     let inspection_cwd = policy_cwd.as_deref().map(lexical_capture_cwd);
+    // Relative arguments name files where the command ran, which can differ
+    // from the directory the event routes by; see `reported_command_cwd`.
+    let command_inspection_cwd = reported_cwd
+        .as_deref()
+        .map(lexical_capture_cwd)
+        .filter(|cwd| inspection_cwd.as_deref() != Some(cwd.as_str()));
     let policy = policy_cwd.as_deref().map(capture_policy);
     let decision = policy.as_ref().filter(|_| tool_event).map(|policy| {
         let agent = AgentKind::from_wire(&args.agent);
-        let inspection_cwd = inspection_cwd.as_deref().unwrap_or("");
-        let decision = policy.inspect(agent, &json, inspection_cwd);
-        // Another checkout's `ignore_paths` protect its files from a call
-        // made here too (`cat ../other/secret.env`).
-        if decision.protocol().disposition() == CaptureDisposition::Drop {
-            return decision;
-        }
         let own_marker = policy_cwd.as_deref().and_then(crate::marker::find_marker);
-        match foreign_capture_decision(agent, &json, inspection_cwd, own_marker.as_deref()) {
-            Some(foreign) => decision.stricter(foreign),
-            None => decision,
+        let inspect_from = |inspection_cwd: &str| {
+            let decision = policy.inspect(agent, &json, inspection_cwd);
+            // Another checkout's `ignore_paths` protect its files from a call
+            // made here too (`cat ../other/secret.env`).
+            if decision.protocol().disposition() == CaptureDisposition::Drop {
+                return decision;
+            }
+            match foreign_capture_decision(agent, &json, inspection_cwd, own_marker.as_deref()) {
+                Some(foreign) => decision.stricter(foreign),
+                None => decision,
+            }
+        };
+        let decision = inspect_from(inspection_cwd.as_deref().unwrap_or(""));
+        match command_inspection_cwd.as_deref() {
+            Some(command_cwd) if decision.protocol().disposition() != CaptureDisposition::Drop => {
+                decision.stricter(inspect_from(command_cwd))
+            }
+            _ => decision,
         }
     });
     let dd = resolve_data_dir_with(data_dir.as_deref(), &runtime_env);
@@ -3201,14 +3254,22 @@ where
             }
             let ingest_key =
                 native_tool_key.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
-            let event_url = format!(
-                "{base}/hook?event={}&agent={}{}{}&ingest_key={ingest_key}",
-                args.event, args.agent, hook_qs, capture_qs
+            let event_url = hook_url(
+                base,
+                &format!(
+                    "/hook?event={}&agent={}{}{}&ingest_key={ingest_key}",
+                    args.event, args.agent, hook_qs, capture_qs
+                ),
             );
             let entry =
                 hook_spool::entry_for(event_url, payload.clone(), effective_token, oidc_present)
                     .routed_to(profile_name);
-            if hook_spool::enqueue_with_config(&spool, &entry, Some(&spool_policy)).is_err() {
+            // A spool the hook may not write (a sandboxed harness, #2952)
+            // still gets the event delivered once, directly.
+            let queued = hook_spool::enqueue_with_config(&spool, &entry, Some(&spool_policy))
+                .is_ok()
+                || hook_spool::deliver_unspooled(&entry, &dd, UNSPOOLED_DELIVERY_TIMEOUT).await;
+            if !queued {
                 eprintln!(
                     "{}",
                     crate::localization::process_diagnostic(
@@ -4083,6 +4144,28 @@ pub(crate) fn tool_location_routing_cwd(
     source_keeps.then(|| dir.to_string_lossy().into_owned())
 }
 
+/// The directory a tool call's relative arguments name files in, when the
+/// harness reports it as the payload's top-level `cwd` but the event may route
+/// by another directory: Cursor (#2546) and Antigravity (#2888) route by their
+/// first workspace root while `cwd` is where the command runs, and a Codex
+/// tool call made outside any checkout routes by the session's directory
+/// while `cwd` is the command's `workdir`. Capture policy judges a call from
+/// both directories and keeps the stricter decision, so `cat token.env` run in
+/// an ignored subdirectory drops whichever directory the event routes by.
+///
+/// `None` for a missing or relative `cwd`, and for Hermes, whose `cwd` is its
+/// own process directory rather than where its tools run.
+fn reported_command_cwd(agent: AgentKind, raw: &serde_json::Value) -> Option<String> {
+    if agent == AgentKind::Hermes {
+        return None;
+    }
+    raw.get("cwd")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|cwd| Path::new(cwd).is_absolute())
+        .map(str::to_owned)
+}
+
 /// How many markers other than the event's own one tool call may make
 /// [`foreign_capture_decision`] apply.
 const MAX_FOREIGN_MARKERS: usize = 16;
@@ -4659,6 +4742,78 @@ fn resolve_data_dir_with(data_dir: Option<&Path>, runtime_env: &RuntimeEnv) -> P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The native hook's state writers create the directories they own
+    /// owner-only whatever the process umask, like the spool and the shell
+    /// bundle's `ai_memory_private_mkdir`; an existing directory keeps the
+    /// operator's mode.
+    #[cfg(unix)]
+    #[test]
+    fn native_hook_state_dirs_are_created_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let tmp = tempfile::tempdir().unwrap();
+
+        let data = tmp.path().join("fresh-data");
+        mark_briefed(&data.join("briefed").join("k1"));
+        store_session_id(&data, AgentKind::Zcode, "s-1");
+        record_project_brief_state(&data.join("project-brief").join("k1"), "q=1");
+        mark_inbox_notice_shown(&data.join("inbox-notice").join("k1"), "notice");
+        mark_attach_superseded_shown(&data.join("attach-superseded").join("k1"));
+        mark_recap_pending(&data.join("recap").join("k1"));
+        claim_conversation_start(&data.join("starts").join("k1"));
+        for dir in [
+            data.clone(),
+            data.join("briefed"),
+            data.join("hook-state"),
+            data.join("project-brief"),
+            data.join("inbox-notice"),
+            data.join("attach-superseded"),
+            data.join("recap"),
+            data.join("starts"),
+        ] {
+            assert_eq!(mode(&dir), 0o700, "{} is not owner-only", dir.display());
+        }
+
+        let existing = tmp.path().join("existing-data");
+        fs::create_dir(&existing).unwrap();
+        fs::set_permissions(&existing, fs::Permissions::from_mode(0o755)).unwrap();
+        mark_briefed(&existing.join("briefed").join("k1"));
+        assert_eq!(
+            mode(&existing),
+            0o755,
+            "an existing data dir keeps its mode"
+        );
+        assert_eq!(mode(&existing.join("briefed")), 0o700);
+    }
+
+    #[test]
+    fn read_capped_stdin_stops_at_the_cap() {
+        let oversized = vec![b'x'; (MAX_HOOK_STDIN_BYTES as usize) + 1024];
+        let read = read_capped_stdin(std::io::Cursor::new(oversized));
+        assert_eq!(read.len() as u64, MAX_HOOK_STDIN_BYTES);
+    }
+
+    #[test]
+    fn read_capped_stdin_keeps_a_normal_payload_intact() {
+        let payload = br#"{"agent":"claude-code","event":"user-prompt-submit"}"#.to_vec();
+        let read = read_capped_stdin(std::io::Cursor::new(payload.clone()));
+        assert_eq!(read, payload);
+    }
+
+    #[test]
+    fn read_capped_stdin_string_keeps_a_normal_payload_intact() {
+        let payload = r#"{"agent":"claude-code","event":"session-end"}"#;
+        let read = read_capped_stdin_string(std::io::Cursor::new(payload.as_bytes()));
+        assert_eq!(read, payload);
+    }
+
+    #[test]
+    fn read_capped_stdin_string_stops_at_the_cap() {
+        let oversized = vec![b'x'; (MAX_HOOK_STDIN_BYTES as usize) + 1024];
+        let read = read_capped_stdin_string(std::io::Cursor::new(oversized));
+        assert_eq!(read.len() as u64, MAX_HOOK_STDIN_BYTES);
+    }
 
     #[test]
     fn auto_handoff_env_forwards_only_an_explicit_opt_out() {
@@ -6523,6 +6678,56 @@ mod tests {
         }
     }
 
+    /// A hook whose spool cannot be written (DSH runs hook commands in a
+    /// sandbox that confines writes to the workspace, #2952) delivers the
+    /// event once, directly, instead of dropping it. A writable spool still
+    /// queues the event and sends nothing from the hook itself.
+    #[tokio::test]
+    async fn an_unwritable_spool_delivers_the_event_directly() {
+        for writable in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let data_dir = tmp.path().join("data");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            let spool = hook_spool::spool_dir(&data_dir);
+            if !writable {
+                // A file where the spool directory belongs: every enqueue fails.
+                std::fs::write(&spool, b"").unwrap();
+            }
+            let (base, mut requests) = serve_requests("202 Accepted", "").await;
+            let mut args = devin_hook_args("post-tool-use");
+            args.agent = "dsh".into();
+            args.server_url = base;
+            run_with_payload(
+                Some(data_dir.clone()),
+                args,
+                serde_json::json!({
+                    "session_id": "dsh-1",
+                    "cwd": tmp.path(),
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "cargo test"},
+                    "tool_response": "ok",
+                })
+                .to_string(),
+                &mut Vec::new(),
+                |_, _| Ok(()),
+            )
+            .await
+            .unwrap();
+            let request = first_request(&mut requests).await;
+            if writable {
+                assert_eq!(read_spooled_entries(&spool).len(), 1);
+                assert!(request.is_none(), "{request:?}");
+            } else {
+                let request = request.expect("the event is delivered directly");
+                assert!(
+                    request.starts_with("POST /hook?event=post-tool-use&agent=dsh"),
+                    "{request}"
+                );
+                assert!(request.contains("cargo test"), "{request}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn post_tool_threshold_spawns_long_budget_background_drainer() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6804,6 +7009,104 @@ mod tests {
         assert_eq!(stdout, b"{}\n");
         assert!(!called.get());
         assert_eq!(hook_spool::spool_len(&hook_spool::spool_dir(&data_dir)), 0);
+    }
+
+    /// A shell call's relative arguments name files in the directory the
+    /// command runs in, which is not always the directory the event routes by:
+    /// Cursor and Antigravity route by their first workspace root but report
+    /// the command's directory as `cwd`, and a Codex tool call made outside any
+    /// checkout routes by the session's directory. `ignore_paths` must judge
+    /// the arguments from where the command ran. Claude Code, whose `cwd` is
+    /// both, is the control, and calls on public files must still be kept.
+    #[tokio::test]
+    async fn capture_exclusions_judge_shell_arguments_from_the_command_directory() {
+        let mut wrong = Vec::new();
+        for agent in ["claude-code", "cursor", "antigravity-cli", "codex"] {
+            for (subdir, command, kept) in [
+                ("", "cat secret/token.env", false),
+                ("secret", "cat token.env", false),
+                ("docs", "cat ../secret/token.env", false),
+                ("docs", "cat notes.md", true),
+                ("", "cat docs/notes.md", true),
+                ("", "ls -la", true),
+            ] {
+                let tmp = tempfile::tempdir().unwrap();
+                let repo = tmp.path().join("repo");
+                for dir in [".git", "secret", "docs"] {
+                    std::fs::create_dir_all(repo.join(dir)).unwrap();
+                }
+                std::fs::write(
+                    repo.join(".ai-memory.toml"),
+                    "[capture]\nignore_paths = [\"secret/**\"]\n",
+                )
+                .unwrap();
+                // Codex: the command runs in a scratch directory outside any
+                // checkout, two levels below the checkout's parent, and the
+                // event routes by the session's directory (the hook's cwd).
+                let scratch = tmp.path().join("scratch").join("deep");
+                std::fs::create_dir_all(&scratch).unwrap();
+                let (cwd, command) = if agent == "codex" {
+                    if !subdir.is_empty() {
+                        continue;
+                    }
+                    (
+                        scratch.clone(),
+                        command.replacen("cat ", "cat ../../repo/", 1),
+                    )
+                } else {
+                    (repo.join(subdir), command.to_owned())
+                };
+                let payload = match agent {
+                    "antigravity-cli" => serde_json::json!({
+                        "cwd": cwd,
+                        "workspacePaths": [repo],
+                        "conversationId": "c1",
+                        "toolCall": {"name": "run_command", "args": {"CommandLine": command}},
+                    }),
+                    "cursor" => serde_json::json!({
+                        "cwd": cwd,
+                        "workspace_roots": [repo],
+                        "conversation_id": "c1",
+                        "tool_name": "Shell",
+                        "tool_input": {"command": command},
+                        "tool_output": "API_KEY=SENTINEL",
+                    }),
+                    _ => serde_json::json!({
+                        "cwd": cwd,
+                        "session_id": "s1",
+                        "tool_name": "Bash",
+                        "tool_input": {"command": command},
+                        "tool_response": "API_KEY=SENTINEL",
+                    }),
+                };
+                let data_dir = tmp.path().join("data");
+                let mut args = devin_hook_args("post-tool-use");
+                args.agent = agent.into();
+                run_with_payload_in_home(
+                    Some(data_dir.clone()),
+                    args,
+                    payload.to_string(),
+                    &mut Vec::new(),
+                    |_, _| Ok(()),
+                    Some(tmp.path().join("home")),
+                    RuntimeEnv::with_process_env_for_tests(&[]).with_process_cwd(&repo),
+                )
+                .await
+                .unwrap();
+                let spool = hook_spool::spool_dir(&data_dir);
+                let spooled = if spool.exists() {
+                    read_spooled_entries(&spool).len()
+                } else {
+                    0
+                };
+                if (spooled == 1) != kept {
+                    wrong.push(format!(
+                        "{agent} in `{subdir}` running `{command}`: spooled {spooled}, kept expected {kept}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[tokio::test]
@@ -15846,6 +16149,7 @@ mod tests {
                     skip_wiki_checkpoints: true,
                     index_file_paths: true,
                 };
+                let ingest = hook_state.ingest_semaphore.clone();
                 let app = hook_router(hook_state)
                     .layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024));
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -15853,12 +16157,12 @@ mod tests {
                 let handle = tokio::spawn(async move {
                     let _ = axum::serve(listener, app).await;
                 });
-                (store, ingest_metrics, url, handle)
+                (store, ingest_metrics, ingest, url, handle)
             }
         };
 
-        let (spool_store, spool_metrics, spool_url, _srv1) = start_server().await;
-        let (direct_store, direct_metrics, direct_url, _srv2) = start_server().await;
+        let (spool_store, spool_metrics, _, spool_url, _srv1) = start_server().await;
+        let (direct_store, direct_metrics, direct_ingest, direct_url, _srv2) = start_server().await;
 
         let api_secret_core = "K9j8H7g6F5d4S3a2Q1w0E9r8T7y6U5i4O3p2";
         let api_key = format!("sk-ant-api03-{api_secret_core}");
@@ -16225,21 +16529,22 @@ mod tests {
                 other => panic!("unexpected drain outcome: {other:?}"),
             }
 
-            // Wait briefly for the async single-route direct `/hook` insert to commit.
             let canonical_sid = ai_memory_core::SessionId::from_native(native_sid);
             let direct_obs = {
-                let mut found = Vec::new();
-                for _ in 0..50 {
-                    found = direct_store
-                        .reader
-                        .observations_for_session(canonical_sid)
-                        .await
-                        .unwrap_or_default();
-                    if !found.is_empty() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
+                // A direct /hook can commit the observation before recording
+                // file-path metrics. Its worker holds a permit through both.
+                let _idle = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    direct_ingest.acquire_many(DEFAULT_HOOK_INGEST_MAX_IN_FLIGHT as u32),
+                )
+                .await
+                .expect("direct hook worker did not finish")
+                .unwrap();
+                let mut found = direct_store
+                    .reader
+                    .observations_for_session(canonical_sid)
+                    .await
+                    .unwrap();
                 assert_eq!(found.len(), 1, "direct obs missing for {native_sid}");
                 found.remove(0)
             };
@@ -16495,6 +16800,29 @@ mod tests {
         assert!(proc_url.contains("auto_handoff=0"), "{proc_url}");
     }
 
+    #[derive(Clone)]
+    struct FailFinishOnce {
+        seen: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        fail_at: usize,
+        failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    async fn fail_finish_once(
+        axum::extract::State(state): axum::extract::State<FailFinishOnce>,
+        request: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse as _;
+        use std::sync::atomic::Ordering;
+        if request.uri().path().ends_with("/finish") {
+            let seen = state.seen.fetch_add(1, Ordering::SeqCst) + 1;
+            if seen == state.fail_at && !state.failed.swap(true, Ordering::SeqCst) {
+                return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
+            }
+        }
+        next.run(request).await
+    }
+
     #[tokio::test]
     async fn hook_attach_claude_stop_and_session_end_catch_up_over_4096_events() {
         use ai_memory_hooks::{
@@ -16596,7 +16924,20 @@ mod tests {
             home_dir: Some(home.to_string_lossy().into_owned()),
             trusted_proxy_identity: false,
         };
-        let app = hook_router(hook_state).merge(workstream_router(ws_state));
+        // #2890: deterministically inject a transient refusal on the 8th
+        // 512-event finish batch (the last of Page 1). The import must retry it
+        // instead of silently stopping at 3,584 events.
+        let fail_finish = FailFinishOnce {
+            seen: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            fail_at: 8,
+            failed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let app = hook_router(hook_state)
+            .merge(workstream_router(ws_state))
+            .layer(axum::middleware::from_fn_with_state(
+                fail_finish.clone(),
+                fail_finish_once,
+            ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server_url = format!("http://{addr}");
@@ -16690,6 +17031,10 @@ mod tests {
         assert_eq!(
             tail_after_stop1[0].sequence, 4_096,
             "first Stop must import Page 1 (4,096 events) and advance source_cursor"
+        );
+        assert!(
+            fail_finish.failed.load(std::sync::atomic::Ordering::SeqCst),
+            "the one-shot transient 429 must have been injected"
         );
         assert_eq!(tail_after_stop1[0].content, "stop-turn-4095");
 
@@ -16878,9 +17223,73 @@ mod tests {
         );
         let tail_hits = store
             .reader
-            .search_workstream_events(ws_id, "\"end-turn-4999\"".to_string(), 10, sanitizer)
+            .search_workstream_events(
+                ws_id,
+                "\"end-turn-4999\"".to_string(),
+                10,
+                sanitizer.clone(),
+            )
             .await
             .unwrap();
         assert_eq!(tail_hits.len(), 1);
+
+        // Part C (#2880): the same split, but an ordinary one-page `Stop` runs
+        // first. Its window ends between the calls and their results, so it
+        // reads on to the results instead of leaving them to the
+        // `SessionEnd`, whose fresh capture state could not pair them.
+        let sid_split = "94e41265-4001-431c-828e-1c54953e59cc";
+        let path_split = transcript_dir.join(format!("{sid_split}.jsonl"));
+        let split_payload = serde_json::json!({
+            "session_id": sid_split,
+            "cwd": repo,
+            "transcript_path": path_split,
+        })
+        .to_string();
+        run_with_payload_in_home(
+            Some(data_dir.clone()),
+            claude_args("session-start"),
+            split_payload.clone(),
+            &mut Vec::new(),
+            |_, _| Ok(()),
+            Some(home.clone()),
+            env.clone(),
+        )
+        .await
+        .unwrap();
+        let raw_split = raw_end
+            .replace(sid_end, sid_split)
+            .replace("SESSION_END_SECRET_CANARY", "STOP_SPLIT_SECRET_CANARY")
+            .replace("SESSION_END_PUBLIC_CANARY", "STOP_SPLIT_PUBLIC_CANARY");
+        fs::write(&path_split, &raw_split).unwrap();
+        for event in ["stop", "session-end"] {
+            run_with_payload_in_home(
+                Some(data_dir.clone()),
+                claude_args(event),
+                split_payload.clone(),
+                &mut Vec::new(),
+                |_, _| Ok(()),
+                Some(home.clone()),
+                env.clone(),
+            )
+            .await
+            .unwrap();
+        }
+        let split_hits = |needle: &str| {
+            store
+                .reader
+                .search_workstream_events(ws_id, needle.to_string(), 10, sanitizer.clone())
+        };
+        assert_eq!(
+            split_hits("STOP_SPLIT_PUBLIC_CANARY").await.unwrap().len(),
+            1,
+            "a Stop window that splits a tool turn must keep the public ToolResult"
+        );
+        assert!(
+            split_hits("STOP_SPLIT_SECRET_CANARY")
+                .await
+                .unwrap()
+                .is_empty(),
+            "the excluded ToolResult stays dropped"
+        );
     }
 }

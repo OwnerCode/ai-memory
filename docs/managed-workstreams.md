@@ -657,6 +657,15 @@ managed workstream. If the linked thread exits without acknowledging its
 context after `/new`, the wrapper explains that the intended thread must be
 selected explicitly on the next managed run.
 
+Codex writes a rollout for each sub-agent it spawns, and for internal threads
+such as the Guardian reviewer, in the same day directory as the session that
+started them. Their `session_meta` names the role (`source.subagent` or
+`source.internal`, or a `thread_source` of `subagent`, `guardian_review` or
+`memory_consolidation`). ai-memory never lists, adopts, resumes or imports one
+of these as a session of its own, so a sub-agent written last does not replace
+the top-level session as the one `ai-memory run codex` resumes. Codex refuses to
+resume a multi-agent v2 sub-agent directly in any case (#2951).
+
 When the linked session is missing and the checkout still holds another
 session of that harness, an interactive launch that names its harness still
 starts fresh but also names the newest one and the native selector that
@@ -1054,7 +1063,11 @@ cursor rather than assuming it belongs to the old session. Claude's `--resume`
 also takes a session name or the absolute path of a transcript; neither is the
 session id, so ai-memory links the id the session reports at start. A
 transcript resumed by path from outside `~/.claude/projects` is linked but not
-imported, because the adapter reads only that directory.
+imported, because the adapter reads only that directory. A fork (Claude's,
+Grok's or Command Code's `--fork-session`, OpenCode's `--fork`) writes a new
+session, so ai-memory no longer expects the run to continue the session it
+forks from. It links the session the fork reports or writes instead, or the id
+Claude's or Grok's `--session-id` names.
 
 When the linked Claude session is a Claude Code background session that is
 still running in the daemon, Claude refuses `--resume <id>` when another flag

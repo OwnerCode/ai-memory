@@ -149,6 +149,9 @@ with one of these statuses:
 | `401 Unauthorized` | human session or machine Bearer is missing, expired, revoked, or invalid. |
 | `403 Forbidden` | Host header not in allowlist; cookie mutation lacks valid CSRF; password change is pending; or the authenticated authority lacks the requested capability. |
 | `404 Not Found` | workspace, project, or page doesn't exist; page file missing on disk; or a session id that is not visible in that project for the caller. |
+| `413 Payload Too Large` | The JSON request body exceeds the configured body limit. |
+| `415 Unsupported Media Type` | A JSON request is missing a JSON content type. |
+| `422 Unprocessable Entity` | The JSON is well formed but a field has the wrong type. |
 | `429 Too Many Requests` | login/recovery rate limit or bounded password-KDF queue is saturated. |
 | `500 Internal Server Error` | reader pool / SQLite failure. Body is always a fixed generic error; the underlying cause is logged server-side rather than returned, so it cannot leak paths or configuration to a browser. |
 
@@ -207,6 +210,11 @@ GET /api/v1/projects?workspace=NAME   # projects in one workspace
 twin row can carry another project's old name), and the admin project
 operations accept the id where the name is ambiguous. A restricted project's
 row, id included, is hidden from a caller without a grant.
+
+Every route below that takes `{project}` in its path also accepts the names
+MCP tools accept for it: the canonical path-style name derived from its git
+identity, or its legacy basename when that names one project. Each route
+then answers for that project exactly as it does for its stored name.
 
 Rows are ordered newest first by `last_activity`: the latest observation,
 session start, or latest unexpired page update. A project with none of these
@@ -335,8 +343,10 @@ Rules:
   narrow the candidate set **before** ranking, on both forms. They require
   an explicit project or scope: a global request that sets one is `400`.
   `tier` is one of `working`, `episodic`, `semantic` or `procedural`
-  (case-insensitive; anything else is `400`). `kind`, `path_prefix` and
-  `tag` are trimmed, and an empty value means no filter.
+  (case-insensitive; anything else is `400`). `kind` and `tag` are
+  trimmed. `path_prefix` is literal, as in `memory_query` and
+  `memory_recent`: `reports/weekly ` keeps its trailing space. An empty or
+  all-blank value of any of them means no filter.
 - `snippet` contains FTS5 HTML markers (`<mark>…</mark>`) around the
   matched terms.
 - A **global** search (no scope) is FTS5 over every project the caller may

@@ -116,13 +116,20 @@ pub type ProjectCacheKey = (String, String, String, String, String);
 pub type ProjectCache = Arc<tokio::sync::Mutex<ProjectCacheStore>>;
 
 type IngestGate = tokio::sync::Mutex<()>;
-type IngestGateMap = HashMap<(ProjectId, String), Weak<IngestGate>>;
+type IngestGateMap = HashMap<IngestGateKey, Weak<IngestGate>>;
+
+#[derive(PartialEq, Eq, Hash)]
+enum IngestGateKey {
+    Delivery(ProjectId, String),
+    SessionEnd(SessionId),
+}
 
 /// Per-key process gates prevent an overlapping retry from racing the original
 /// delivery's downstream wiki/handoff effects.
 #[derive(Clone, Default)]
 pub struct IngestGates {
     entries: Arc<tokio::sync::Mutex<IngestGateMap>>,
+    ledger: Arc<IngestGate>,
 }
 
 impl IngestGates {
@@ -131,12 +138,16 @@ impl IngestGates {
         project_id: ProjectId,
         ingest_key: &str,
     ) -> tokio::sync::OwnedMutexGuard<()> {
+        self.lock_scope(IngestGateKey::Delivery(project_id, ingest_key.to_owned()))
+            .await
+    }
+
+    async fn lock_scope(&self, map_key: IngestGateKey) -> tokio::sync::OwnedMutexGuard<()> {
         let gate = {
             let mut entries = self.entries.lock().await;
             if entries.len() >= DEFAULT_INGEST_GATE_MAX_ENTRIES {
                 entries.retain(|_, gate| gate.strong_count() > 0);
             }
-            let map_key = (project_id, ingest_key.to_owned());
             if let Some(gate) = entries.get(&map_key).and_then(Weak::upgrade) {
                 gate
             } else {
@@ -146,6 +157,28 @@ impl IngestGates {
             }
         };
         gate.lock_owned().await
+    }
+
+    // The git adapter serializes writes behind the snapshot lock. Queue
+    // asynchronously so a long backup ties up at most one blocking thread
+    // and leaves the runtime free to serve other requests (#2900).
+    async fn append_ledger(
+        &self,
+        ingest: Option<tokio::sync::OwnedMutexGuard<()>>,
+        append: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, tokio::task::JoinError> {
+        let turn = self.ledger.clone().lock_owned().await;
+        // A started blocking task outlives a canceled request. Keep both
+        // guards with the write so a retry cannot race it.
+        let (ingest, result) = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            (ingest, append())
+        })
+        .await?;
+        if let Err(e) = result {
+            warn!(error = %e, "log.md append failed");
+        }
+        Ok(ingest)
     }
 }
 
@@ -6727,10 +6760,22 @@ const DURABLE_BODY_SCRUB_OVERLAP_BYTES: usize = 64 * 1024;
 /// configured (`sanitizer.has_extra_patterns()`), the bounded pre-slice is
 /// bypassed and the full excerpt is scrubbed so multi-line delimited blocks or
 /// end-anchored (`$`) custom rules cannot miss context past `cap + 64 KiB`.
-fn durable_body(event: HookEvent, excerpt: Option<&str>, sanitizer: &Sanitizer) -> String {
+///
+/// A Stop carrying an accepted assistant excerpt passes its configured cap as
+/// `assistant_cap` (#2998): that body keeps head and tail up to the cap,
+/// scrubbed through the same bounded windows as a long prompt.
+fn durable_body(
+    event: HookEvent,
+    excerpt: Option<&str>,
+    assistant_cap: Option<usize>,
+    sanitizer: &Sanitizer,
+) -> String {
     let Some(excerpt) = excerpt else {
         return String::new();
     };
+    if let Some(cap) = assistant_cap.filter(|_| event == HookEvent::Stop) {
+        return durable_prompt_body(excerpt, cap, sanitizer);
+    }
     let cap = durable_body_cap(event);
     if event == HookEvent::UserPrompt {
         return durable_prompt_body(excerpt, cap, sanitizer);
@@ -7032,6 +7077,19 @@ async fn process_authorized(
     // shared, as before. The same value owns the SessionEnd handoff below, so
     // the session and its baton can never disagree about who they belong to.
     let owner_stamp = owner_stamp_for_event(state, actor.as_ref()).await;
+    // A second end can still see an open session until the first commits
+    // its watermark and handoff. Serialize ends by session even without a
+    // shared ingest key. Always take this gate before the project key.
+    let _end_guard = if env.event == HookEvent::SessionEnd {
+        Some(
+            state
+                .ingest_gates
+                .lock_scope(IngestGateKey::SessionEnd(session_id))
+                .await,
+        )
+    } else {
+        None
+    };
     // A keyed event claims its project-scoped key in the same transaction as
     // the observation. A pending replay resumes the downstream wiki/handoff
     // effects without duplicating the observation; only a delivery whose
@@ -7067,7 +7125,7 @@ async fn process_authorized(
     // `other` (see `HookEvent::to_observation_kind`), so the recap never takes
     // it for a boundary of the session's own compaction.
     let subagent_compaction = is_subagent_compaction(&env);
-    let (admission, log_title, _ingest_guard) = loop {
+    let (admission, log_title, ingest_guard) = loop {
         // Rebuild both records on retry: the store validates and persists this
         // exact scope pair atomically with the keyed observation claim.
         let new_session = NewSession {
@@ -7101,7 +7159,12 @@ async fn process_authorized(
             extension: env.extension.clone(),
             source_event: env.source_event.clone(),
             title,
-            body: durable_body(env.event, env.body_excerpt.as_deref(), &state.sanitizer),
+            body: durable_body(
+                env.event,
+                env.body_excerpt.as_deref(),
+                env.assistant_excerpt_cap,
+                &state.sanitizer,
+            ),
             importance: importance_for(env.event),
             occurred_at: env.occurred_at_micros(),
             file_path: env.file_path.clone(),
@@ -7376,17 +7439,15 @@ async fn process_authorized(
         );
     }
 
-    // Append the log line to the per-project log.md.
-    if let Err(e) = log::append_event(
-        &state.wiki,
-        ws,
-        proj,
-        Timestamp::now(),
-        env.event,
-        log_title.as_str(),
-    ) {
-        warn!(error = %e, "log.md append failed");
-    }
+    let wiki = state.wiki.clone();
+    let when = Timestamp::now();
+    let event = env.event;
+    let _ingest_guard = state
+        .ingest_gates
+        .append_ledger(ingest_guard, move || {
+            log::append_event(&wiki, ws, proj, when, event, &log_title)
+        })
+        .await?;
 
     // On PreCompact, refresh `sessions/<id>.md` so the wiki captures
     // the working state before the agent's compaction throws it out
@@ -14077,6 +14138,55 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn canceled_ledger_append_keeps_both_gates_until_the_write_finishes() {
+        let gates = IngestGates::default();
+        let project = ProjectId::new();
+        let guard = gates.lock(project, "event").await;
+        let key = tokio::sync::OwnedMutexGuard::mutex(&guard).clone();
+        let worker = std::thread::current().id();
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+
+        let writer = gates.clone();
+        let delivery = tokio::spawn(async move {
+            writer
+                .append_ledger(Some(guard), move || {
+                    // On a current-thread runtime an inline write would
+                    // prevent the waiter below from releasing it.
+                    assert_ne!(std::thread::current().id(), worker);
+                    entered.send(()).unwrap();
+                    wait.recv().unwrap();
+                    Ok(())
+                })
+                .await
+        });
+        started.await.unwrap();
+        assert!(!delivery.is_finished());
+        delivery.abort();
+        assert!(delivery.await.unwrap_err().is_cancelled());
+        assert!(key.try_lock().is_err());
+        assert!(gates.ledger.try_lock().is_err());
+
+        release.send(()).unwrap();
+        let _retry = key.lock().await;
+        let _turn = gates.ledger.lock().await;
+    }
+
+    #[tokio::test]
+    async fn ledger_io_error_leaves_the_ingest_gate_held_for_downstream_effects() {
+        let gates = IngestGates::default();
+        let guard = gates.lock(ProjectId::new(), "event").await;
+        let key = tokio::sync::OwnedMutexGuard::mutex(&guard).clone();
+        let held = gates
+            .append_ledger(Some(guard), || Err(std::io::Error::other("write failed")))
+            .await
+            .unwrap();
+        assert!(key.try_lock().is_err());
+        drop(held);
+        assert!(key.try_lock().is_ok());
+    }
+
+    #[tokio::test]
     async fn replayed_ingest_key_does_not_duplicate_observation() {
         let tmp = TempDir::new().unwrap();
         let state = make_state(&tmp).await;
@@ -15972,6 +16082,52 @@ pub(crate) mod tests {
         );
         // The synthetic marker must not survive anywhere on disk.
         assert!(!any_file_contains(tmp.path(), b"_ai_memory_assistant"));
+    }
+
+    /// The batch route (spool drain, relay) behind the real client transform
+    /// stores a long reply up to `assistant_excerpt_max_bytes`, head and tail
+    /// kept; the 2,000-byte default stays the stored ceiling (#2998).
+    #[tokio::test]
+    async fn batch_assistant_capture_honors_configured_cap_from_the_client_transform() {
+        let reply = format!("REPLY-START {} REPLY-END", "w".repeat(9_000));
+        for (cap, session) in [(8_000usize, "batch-cap-8k"), (2_000, "batch-cap-default")] {
+            let tmp = TempDir::new().unwrap();
+            let mut state = make_state(&tmp).await;
+            state.capture_assistant_enabled = true;
+            state.assistant_excerpt_max_bytes = cap;
+            let state = Arc::new(state);
+
+            let items = vec![opted_in_stop_item(session, &reply)];
+            let response = handle_hook_batch(
+                State(state.clone()),
+                None,
+                None,
+                None,
+                HeaderMap::new(),
+                Json(items),
+            )
+            .await
+            .into_response();
+            assert_eq!(response.status(), StatusCode::OK);
+
+            let observations = state
+                .reader
+                .observations_for_session(stop_session_id(session))
+                .await
+                .unwrap();
+            let stop = observations
+                .iter()
+                .find(|o| o.kind == ai_memory_core::ObservationKind::Stop)
+                .expect("Stop persisted");
+            assert!(stop.body.len() <= cap, "{} > {cap}", stop.body.len());
+            assert!(
+                stop.body.len() > cap - 100,
+                "stored {} bytes under a {cap} cap",
+                stop.body.len()
+            );
+            assert!(stop.body.starts_with("REPLY-START"), "{:.40}", stop.body);
+            assert!(stop.body.ends_with("REPLY-END"), "head and tail are kept");
+        }
     }
 
     #[tokio::test]
@@ -25137,6 +25293,34 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn keyed_session_end_replay_waits_for_the_first_delivery_tail() {
+        assert_one_session_end(Some("same-end"), Some("same-end")).await;
+    }
+
+    #[tokio::test]
+    async fn overlapping_session_ends_with_different_keys_create_one_handoff() {
+        assert_one_session_end(Some("first-end"), Some("other-end")).await;
+    }
+
+    #[tokio::test]
+    async fn overlapping_session_ends_without_keys_create_one_handoff() {
+        assert_one_session_end(None, None).await;
+    }
+
+    #[tokio::test]
+    async fn ending_one_session_does_not_gate_another_session() {
+        let gates = IngestGates::default();
+        let _first = gates
+            .lock_scope(IngestGateKey::SessionEnd(SessionId::new()))
+            .await;
+        let _other = tokio::time::timeout(
+            Duration::from_secs(2),
+            gates.lock_scope(IngestGateKey::SessionEnd(SessionId::new())),
+        )
+        .await
+        .expect("unrelated session ends must progress independently");
+    }
+
+    async fn assert_one_session_end(first_key: Option<&str>, second_key: Option<&str>) {
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let entered_hook = entered.clone();
@@ -25184,7 +25368,7 @@ pub(crate) mod tests {
         .await
         .unwrap();
         let mut end = session_envelope("session-end", "gated-end", "/tmp/scratch");
-        end.ingest_key = Some("same-end".into());
+        end.ingest_key = first_key.map(str::to_owned);
         let first_state = state.clone();
         let first = tokio::spawn(async move {
             process_authorized(
@@ -25204,7 +25388,7 @@ pub(crate) mod tests {
             .expect("first SessionEnd reached the paused tail");
 
         let mut retry_end = session_envelope("session-end", "gated-end", "/tmp/scratch");
-        retry_end.ingest_key = Some("same-end".into());
+        retry_end.ingest_key = second_key.map(str::to_owned);
         let retry_state = state.clone();
         let mut retry = tokio::spawn(async move {
             process_authorized(
@@ -25221,7 +25405,7 @@ pub(crate) mod tests {
             tokio::time::timeout(Duration::from_millis(100), &mut retry)
                 .await
                 .is_err(),
-            "same keyed replay passed the gate before the first tail completed"
+            "overlapping end passed the gate before the first tail completed"
         );
         release.notify_one();
         first.await.unwrap().unwrap();
@@ -25244,17 +25428,17 @@ pub(crate) mod tests {
                 .filter(|observation| observation.kind == ObservationKind::SessionEnd)
                 .count(),
             1,
-            "same keyed replay duplicated SessionEnd"
+            "overlapping end duplicated SessionEnd"
         );
         assert_eq!(
             state.reader.reindex_target_status().await.unwrap().handoffs,
             1,
-            "same keyed replay created a second automatic handoff, including expired rows"
+            "overlapping end created a second automatic handoff, including expired rows"
         );
         assert_eq!(
             state.reader.status_counts().await.unwrap().pages_all,
             1,
-            "same keyed replay rewrote the summary page"
+            "overlapping end rewrote the summary page"
         );
     }
 
@@ -31653,7 +31837,7 @@ pub(crate) mod tests {
             "update the parser {} FINAL_CORRECTION: only touch the lexer",
             "a".repeat(20_000)
         );
-        let body = durable_body(HookEvent::UserPrompt, Some(&prompt), &sanitizer);
+        let body = durable_body(HookEvent::UserPrompt, Some(&prompt), None, &sanitizer);
         assert!(body.starts_with("update the parser"), "{body:.80}");
         assert!(
             body.ends_with("FINAL_CORRECTION: only touch the lexer"),
@@ -31663,7 +31847,7 @@ pub(crate) mod tests {
         assert!(body.len() <= cap, "body exceeded the cap: {}", body.len());
 
         let tool = format!("tool: Read\n---\n{} TOOL_END", "b".repeat(5_000));
-        let body = durable_body(HookEvent::PostToolUse, Some(&tool), &sanitizer);
+        let body = durable_body(HookEvent::PostToolUse, Some(&tool), None, &sanitizer);
         assert!(!body.contains("TOOL_END"), "tool excerpts stay prefix-only");
         assert!(body.ends_with('…'));
     }
@@ -31677,7 +31861,7 @@ pub(crate) mod tests {
         // Backslashes make `Sanitizer::scrub` build its shadow view too.
         let prompt = format!("START {} FINAL", "a\\b".repeat(2 * 1024 * 1024));
         let start = std::time::Instant::now();
-        let body = durable_body(HookEvent::UserPrompt, Some(&prompt), &sanitizer);
+        let body = durable_body(HookEvent::UserPrompt, Some(&prompt), None, &sanitizer);
         let elapsed = start.elapsed();
         assert!(
             elapsed < std::time::Duration::from_secs(1),
@@ -31706,7 +31890,7 @@ pub(crate) mod tests {
             prompt.replace_range(half - 10..half - 10 + secret.len(), &secret);
             let tail_cut = prompt.len() - half;
             prompt.replace_range(tail_cut - 10..tail_cut - 10 + secret.len(), &secret);
-            let body = durable_body(HookEvent::UserPrompt, Some(&prompt), &sanitizer);
+            let body = durable_body(HookEvent::UserPrompt, Some(&prompt), None, &sanitizer);
             assert!(
                 !body.contains("ghp_") && !body.contains("Q7Q7Q7"),
                 "a secret fragment survived the cut of a {total}-byte prompt: {body:?}"
@@ -31765,7 +31949,7 @@ pub(crate) mod tests {
         // Include backslashes so `Sanitizer::scrub` builds the Shadow view too.
         let huge = format!("line\\n{}", "a\\b".repeat(2 * 1024 * 1024));
         let start = std::time::Instant::now();
-        let body = durable_body(HookEvent::PostToolUse, Some(&huge), &sanitizer);
+        let body = durable_body(HookEvent::PostToolUse, Some(&huge), None, &sanitizer);
         let elapsed = start.elapsed();
         assert!(
             body.len() <= crate::payload::TOOL_EXCERPT_MAX_BYTES,
@@ -31886,7 +32070,7 @@ pub(crate) mod tests {
             "prefix BEGIN_CUSTOM_SECRET\nSENSITIVE_CUSTOM_PAYLOAD_MARKER\n{padding}\nEND_CUSTOM_SECRET\ntrailing"
         );
 
-        let direct = durable_body(HookEvent::PostToolUse, Some(&payload), &sanitizer);
+        let direct = durable_body(HookEvent::PostToolUse, Some(&payload), None, &sanitizer);
         assert!(
             !direct.contains("BEGIN_CUSTOM_SECRET")
                 && !direct.contains("SENSITIVE_CUSTOM_PAYLOAD_MARKER"),
@@ -31959,7 +32143,7 @@ pub(crate) mod tests {
         let payload =
             format!("prefix ANCHORED_SECRET_START SENSITIVE_ANCHORED_TOKEN {padding} END_MARKER");
 
-        let direct = durable_body(HookEvent::PostToolUse, Some(&payload), &sanitizer);
+        let direct = durable_body(HookEvent::PostToolUse, Some(&payload), None, &sanitizer);
         assert!(
             !direct.contains("ANCHORED_SECRET_START")
                 && !direct.contains("SENSITIVE_ANCHORED_TOKEN"),
@@ -32805,6 +32989,130 @@ pub(crate) mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// A captured Stop reply is stored up to `assistant_excerpt_max_bytes`, not
+    /// the 2,000-byte tool excerpt cap; above the cap head and tail survive
+    /// (#2998).
+    #[tokio::test]
+    async fn stop_assistant_excerpt_is_stored_up_to_configured_cap() {
+        for (reply_len, cap) in [(9_000usize, 16_384usize), (9_000, 4_000)] {
+            let tmp = TempDir::new().unwrap();
+            let mut state = make_state(&tmp).await;
+            state.capture_assistant_enabled = true;
+            state.assistant_excerpt_max_bytes = cap;
+            let session_id = "assistant-cap";
+            let reply = format!(
+                "START-MARKER {} END-MARKER",
+                "y".repeat(reply_len - "START-MARKER  END-MARKER".len())
+            );
+            let mut env = HookEnvelope::from_query_and_body(
+                HookQuery {
+                    event: "stop".into(),
+                    agent: Some("claude-code".into()),
+                    capture_assistant: Some("1".into()),
+                    ..Default::default()
+                },
+                serde_json::json!({
+                    "session_id": session_id,
+                    "cwd": "/repo",
+                    "_ai_memory_assistant": { "version": 1, "excerpt": reply },
+                }),
+            );
+            crate::assistant_capture::apply_assistant_backstop(
+                &mut env,
+                state.capture_assistant_enabled,
+                state.assistant_excerpt_max_bytes,
+            );
+            process(&state, env, None, Vec::new()).await.unwrap();
+            let sid = resolve_session_id(&HookEnvelope::from_query_and_body(
+                HookQuery {
+                    event: "session-start".into(),
+                    ..Default::default()
+                },
+                serde_json::json!({ "session_id": session_id }),
+            ))
+            .unwrap();
+            let observations = state.reader.observations_for_session(sid).await.unwrap();
+            let stop = observations
+                .iter()
+                .find(|o| o.kind == ObservationKind::Stop)
+                .expect("stop stored");
+            assert!(stop.body.len() <= cap, "{} > {cap}", stop.body.len());
+            assert!(stop.body.len() > 2_000, "stored {} bytes", stop.body.len());
+            assert!(stop.body.starts_with("START-MARKER"));
+            assert!(stop.body.ends_with("END-MARKER"));
+            if cap >= reply_len {
+                assert_eq!(stop.body, reply);
+            }
+        }
+    }
+
+    /// A Stop whose assistant excerpt the backstop declines (server capture
+    /// off) keeps the old durable body: head-only, cut at the tool excerpt cap,
+    /// whatever `assistant_excerpt_max_bytes` says (#2998).
+    #[tokio::test]
+    async fn stop_without_accepted_assistant_excerpt_keeps_tool_excerpt_cap() {
+        let tmp = TempDir::new().unwrap();
+        let mut state = make_state(&tmp).await;
+        state.capture_assistant_enabled = false;
+        state.assistant_excerpt_max_bytes = 16_384;
+        let session_id = "assistant-declined";
+        let details = format!(
+            "DETAILS-START {} DETAILS-END",
+            "z".repeat(9_000 - "DETAILS-START  DETAILS-END".len())
+        );
+        let mut env = HookEnvelope::from_query_and_body(
+            HookQuery {
+                event: "stop".into(),
+                agent: Some("claude-code".into()),
+                capture_assistant: Some("1".into()),
+                ..Default::default()
+            },
+            serde_json::json!({
+                "session_id": session_id,
+                "cwd": "/repo",
+                "hook_event_name": "StopFailure",
+                "error": "rate_limit",
+                "error_details": details,
+                "_ai_memory_assistant": { "version": 1, "excerpt": "ASSISTANT-REPLY" },
+            }),
+        );
+        crate::assistant_capture::apply_assistant_backstop(
+            &mut env,
+            state.capture_assistant_enabled,
+            state.assistant_excerpt_max_bytes,
+        );
+        assert!(env.assistant_excerpt_cap.is_none());
+        assert!(
+            env.body_excerpt
+                .as_deref()
+                .is_some_and(|body| body.len() > crate::payload::TOOL_EXCERPT_MAX_BYTES)
+        );
+        process(&state, env, None, Vec::new()).await.unwrap();
+        let sid = resolve_session_id(&HookEnvelope::from_query_and_body(
+            HookQuery {
+                event: "session-start".into(),
+                ..Default::default()
+            },
+            serde_json::json!({ "session_id": session_id }),
+        ))
+        .unwrap();
+        let observations = state.reader.observations_for_session(sid).await.unwrap();
+        let stop = observations
+            .iter()
+            .find(|o| o.kind == ObservationKind::Stop)
+            .expect("stop stored");
+        assert!(
+            stop.body.len() <= crate::payload::TOOL_EXCERPT_MAX_BYTES,
+            "stored {} bytes",
+            stop.body.len()
+        );
+        assert!(stop.body.len() > 1_000, "stored {} bytes", stop.body.len());
+        assert!(stop.body.starts_with("error: rate_limit"));
+        assert!(stop.body.contains("DETAILS-START"));
+        assert!(!stop.body.contains("DETAILS-END"), "head-only cut");
+        assert!(!stop.body.contains("ASSISTANT-REPLY"));
     }
 
     /// An oversized prompt is stored and indexed within the cap: its head and

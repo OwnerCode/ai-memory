@@ -1414,8 +1414,10 @@ async fn operations_legacy_login_requires_an_explicit_nonpersistent_write_token(
 
 #[tokio::test]
 async fn operations_response_search_and_pagination_cover_the_full_project_and_session() {
+    use ai_memory_core::{TokenCallContext, TokenToolRef, TokenToolRelation};
+
     let (_tmp, store, wiki, _, _, sid) = fixture().await;
-    let calls = (0..57)
+    let mut calls: Vec<TokenCall> = (0..57)
         .map(|n| TokenCall {
             context: None,
             call_id: format!("response-{n}"),
@@ -1430,12 +1432,27 @@ async fn operations_response_search_and_pagination_cover_the_full_project_and_se
             }),
         })
         .collect();
+    // Capture accepts up to 64 characters for both labels, even when their
+    // UTF-8 encodings exceed the length of the dashboard's text fields.
+    let label = "工具".repeat(32);
+    let encoded = crate::templates::encode_segment(&label);
+    calls[0].model = Some(label.clone());
+    calls[0].context = Some(TokenCallContext {
+        tools: vec![TokenToolRef {
+            id: "tool-1".into(),
+            name: label,
+            relation: TokenToolRelation::Requested,
+            is_error: None,
+        }],
+        ..Default::default()
+    });
     store.writer.upsert_token_calls(sid, calls).await.unwrap();
     let app = router(store.reader.clone(), wiki);
     for base in ["/w/team/app".into(), format!("/w/team/app/s/{sid}")] {
         for (query, count, contains) in [
             ("", 50, false),
             ("?calls_q=unique-tiny-model", 1, true),
+            (&format!("?calls_model={encoded}"), 1, false),
             ("?calls_offset=50", 7, true),
             ("?calls_signal=signals", 0, false),
         ] {
@@ -1462,12 +1479,31 @@ async fn operations_response_search_and_pagination_cover_the_full_project_and_se
                 .next()
                 .unwrap();
             assert_eq!(results.contains("unique-tiny-model"), contains);
+            if query.is_empty() {
+                let filter = format!("calls_tool={encoded}");
+                let link = results
+                    .split("href=\"")
+                    .filter_map(|part| part.split_once('"'))
+                    .map(|(href, _)| href)
+                    .find(|href| href.contains(&filter))
+                    .expect("link to this tool");
+                let link = link.replace("&#38;", "&").replace("&amp;", "&");
+                let (href, _) = link.split_once('#').unwrap();
+                let uri = format!("/{href}");
+                let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+                let filtered = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(filtered.status(), StatusCode::OK, "{base} tool link");
+                assert_eq!(text(filtered).await.matches("<tr data-call-row").count(), 1);
+            }
         }
         for query in [
             "?calls_sort=unknown",
             "?calls_signal=unknown",
             "?calls_agent=invalid",
             "?calls_session=not-uuid",
+            &format!("?calls_tool={}", "a".repeat(129)),
+            &format!("?calls_model={}", "a".repeat(129)),
+            &format!("?calls_turn={encoded}"),
             "?calls_from=tomorrow",
             "?calls_from=2026-10-02&calls_until=2026-10-01",
         ] {
@@ -1518,6 +1554,56 @@ async fn queue_message(app: &axum::Router) -> String {
     assert_eq!(response.status(), StatusCode::CREATED);
     let created: Value = serde_json::from_str(&text(response).await).unwrap();
     created["message_id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn inbox_counts_all_held_messages_beyond_the_history_limit() {
+    let (_tmp, store, wiki, ws, project, _) = fixture().await;
+    store
+        .writer
+        .get_or_create_project(ws, "other", None)
+        .await
+        .unwrap();
+    let app = router(store.reader.clone(), wiki);
+    for _ in 0..101 {
+        let id = queue_message(&app).await.parse().unwrap();
+        store
+            .writer
+            .begin_message_edit(ws, project, id)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    queue_message(&app).await;
+
+    for (name, expected) in [("app", true), ("other", false)] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/inbox?workspace=team&project={name}&state=pending"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = text(response).await;
+        assert_eq!(page.contains("held for editing"), expected, "{name}");
+        if expected {
+            assert!(page.contains("101 held for editing"));
+        }
+    }
+    assert_eq!(
+        store
+            .reader
+            .pending_message_count(ws, project)
+            .await
+            .unwrap(),
+        1
+    );
 }
 
 #[tokio::test]

@@ -1239,6 +1239,14 @@ fn extract_transcript(bytes: &[u8], webvtt: bool) -> Result<String> {
         .trim_start_matches('\u{feff}')
         .replace("\r\n", "\n")
         .replace('\r', "\n");
+    // A separator line holding only spaces or a tab still ends a cue; read as
+    // text it merged two cues and leaked the next one's number and timing
+    // line into the transcript.
+    let normalized = normalized
+        .split('\n')
+        .map(|line| if line.trim().is_empty() { "" } else { line })
+        .collect::<Vec<_>>()
+        .join("\n");
     for (block_index, block) in normalized.split("\n\n").enumerate() {
         // Blocks can be separated by more than one blank line (WebVTT allows
         // any number: https://www.w3.org/TR/webvtt1/#file-structure), so
@@ -1254,12 +1262,6 @@ fn extract_transcript(bytes: &[u8], webvtt: bool) -> Result<String> {
         if webvtt && block_index == 0 && first.starts_with("WEBVTT") {
             continue;
         }
-        // A cue identifier may start with NOTE; only a complete NOTE token
-        // introduces a comment: https://www.w3.org/TR/webvtt1/#webvtt-comment-block
-        let comment = first == "NOTE" || first.starts_with("NOTE ") || first.starts_with("NOTE\t");
-        if webvtt && (matches!(first, "STYLE" | "REGION") || comment) {
-            continue;
-        }
         let timing_index = if is_timing_line(first) {
             Some(0)
         } else if lines.get(1).is_some_and(|line| is_timing_line(line)) {
@@ -1267,6 +1269,12 @@ fn extract_transcript(bytes: &[u8], webvtt: bool) -> Result<String> {
         } else {
             None
         };
+        // A timing line on line two makes the first line a cue identifier,
+        // even when it looks like metadata. https://www.w3.org/TR/webvtt1/#collect-a-webvtt-block
+        let comment = first == "NOTE" || first.starts_with("NOTE ") || first.starts_with("NOTE\t");
+        if webvtt && timing_index.is_none() && (matches!(first, "STYLE" | "REGION") || comment) {
+            continue;
+        }
         let payload_start = timing_index.map_or(0, |index| index + 1);
         for line in &lines[payload_start..] {
             if line.is_empty() {
@@ -1465,7 +1473,9 @@ fn xml_text(xml: &str) -> Result<String> {
             Event::Start(tag) | Event::Empty(tag) if skipped_depth == 0 => {
                 match tag.local_name().as_ref() {
                     "br" | "cr" => push_bounded(&mut output, "\n")?,
-                    "tab" => push_bounded(&mut output, "\t")?,
+                    // A Word positional tab advances the text even without a tab stop.
+                    // https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.positionaltab
+                    "tab" | "ptab" => push_bounded(&mut output, "\t")?,
                     // Word can encode a visible hyphen outside its text nodes.
                     // https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.nobreakhyphen
                     "noBreakHyphen" => push_bounded(&mut output, "\u{2011}")?,
@@ -1960,7 +1970,12 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let file = temp.path().join("separators.docx");
         for line_break in ["<w:br/>", "<w:br></w:br>", "<w:cr/>", "<w:cr></w:cr>"] {
-            for tab in ["<w:tab/>", "<w:tab></w:tab>"] {
+            for tab in [
+                "<w:tab/>",
+                "<w:tab></w:tab>",
+                r#"<w:ptab w:alignment="right" w:relativeTo="margin" w:leader="none"/>"#,
+                r#"<w:ptab w:alignment="right" w:relativeTo="margin" w:leader="none"></w:ptab>"#,
+            ] {
                 let document = format!(
                     r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>First line</w:t>{line_break}<w:t>Host</w:t>{tab}<w:t>8443 token=abcdefghijklmnop</w:t></w:r></w:p><w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/><w:tab w:val="left" w:pos="1440"></w:tab></w:tabs></w:pPr><w:r><w:t>Kept</w:t></w:r><w:del><w:r><w:delText>DELETED_SENTINEL</w:delText>{line_break}{tab}</w:r></w:del><w:r><w:instrText>FIELD_SENTINEL</w:instrText><w:t> together</w:t></w:r></w:p></w:body></w:document>"#
                 );
@@ -2576,6 +2591,26 @@ mod tests {
     }
 
     #[test]
+    fn a_whitespace_only_separator_line_still_ends_a_cue() {
+        let srt = b"1\n00:00:01,000 --> 00:00:02,000\nHello\n \n2\n00:00:03,000 --> 00:00:04,000\nWorld\n";
+        assert_eq!(
+            extract_transcript(srt, false).unwrap().trim(),
+            "Hello\n\nWorld"
+        );
+        let vtt =
+            b"WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n\t\n2\n00:02.000 --> 00:03.000\nWorld\n";
+        assert_eq!(
+            extract_transcript(vtt, true).unwrap().trim(),
+            "Hello\n\nWorld"
+        );
+        let crlf = b"1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\n  \r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nWorld\r\n";
+        assert_eq!(
+            extract_transcript(crlf, false).unwrap().trim(),
+            "Hello\n\nWorld"
+        );
+    }
+
+    #[test]
     fn webvtt_decodes_character_references_in_cue_text() {
         for (payload, expected) in [
             (
@@ -2687,6 +2722,22 @@ mod tests {
         assert!(payload.len() < MAX_WORKING_TEXT_BYTES);
         let input = format!("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n{payload}\n");
         assert!(extract_transcript(input.as_bytes(), true).is_err());
+    }
+
+    #[test]
+    fn webvtt_distinguishes_cue_identifiers_from_metadata_blocks() {
+        let vtt = b"WEBVTT\n\n\
+            STYLE\n::cue { color: lime; }\n\n\
+            REGION\nid:intro\nwidth:40%\n\n\
+            NOTE a comment\nNot spoken\n\n\
+            STYLE\n00:00.000 --> 00:01.000\nFirst\n\n\
+            REGION\n00:01.000 --> 00:02.000\nSecond\n\n\
+            NOTE\n00:02.000 --> 00:03.000\nThird\n\n\
+            NOTE followup\n00:03.000 --> 00:04.000\nFourth\n";
+        assert_eq!(
+            extract_transcript(vtt, true).unwrap().trim(),
+            "First\n\nSecond\n\nThird\n\nFourth"
+        );
     }
 
     #[test]

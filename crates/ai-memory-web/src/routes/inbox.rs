@@ -196,17 +196,10 @@ pub(crate) async fn handler(
     let editing_count = match (&scope, inbox) {
         (Some(scope), true) => match state
             .reader
-            .message_history_filtered(
-                scope.workspace_id,
-                scope.project_id,
-                MessageBox::Inbox,
-                Some(MessageState::Editing),
-                100,
-                0,
-            )
+            .editing_message_count(scope.workspace_id, scope.project_id)
             .await
         {
-            Ok(held) => held.len(),
+            Ok(count) => count,
             Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         },
         _ => 0,
@@ -220,11 +213,11 @@ pub(crate) async fn handler(
                     m.origin.from_project_id.to_string(),
                 ))
                 .cloned()
-                .unwrap_or_else(|| "A project you cannot read".into());
+                .unwrap_or_else(|| i18n.text("web-unreadable-project"));
             let to = visible
                 .get(&(m.to_workspace_id.to_string(), m.to_project_id.to_string()))
                 .cloned()
-                .unwrap_or_else(|| "A project you cannot read".into());
+                .unwrap_or_else(|| i18n.text("web-unreadable-project"));
             let raw_subject = m.subject.clone().unwrap_or_default();
             MessageRow {
                 id: m.id.to_string(),
