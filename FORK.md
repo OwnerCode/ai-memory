@@ -429,6 +429,21 @@ Rules:
 
 ## Upstream sync log
 
+- **2026-12-20** — `sync/upstream-v3.7.5-unreleased` merged `upstream/main`
+  (`7b2349d3d`, v3.7.5 plus its unreleased fixes) onto fork `main`
+  (`aef6c62ac`); previous merge-base `c1966f80c`. Content conflicts:
+  `mcp_bridge.rs` (kept the fork's `_meta` handling, took upstream request
+  cancellation), `hooks/src/router.rs` (kept the orchestrated session-start
+  log, took the ledger append off the runtime), `docs/security-boundaries.md`
+  (rows 4l2 and 6b ours, the others upstream) and `actions.lock` (upstream
+  pins plus the `oc-release` entries). One silent conflict: the new upstream
+  cancellation test builds `SessionAwareBridge` without the fork's `data_dir`.
+  `routing_skills/`, the default config, the config keys and the database
+  schema (118) did not change. `fmt`, clippy and the whole workspace suite are
+  green except `packaging::github_actions_are_pinned_to_full_commits`, which
+  `oc-release.yml` already failed. The ownercode profile was exercised on an
+  isolated install with one data directory: oc-v1.2.0, the merge, then
+  oc-v1.2.0 again. `release/3.8` not included.
 - **2026-12-11** — `sync/upstream-unreleased` merged `upstream/main`
   (`c1966f80c`) onto fork `main` (`c267f4fbb`); previous merge-base
   `6f5757cac` (v3.7.4). Sole content conflict:
