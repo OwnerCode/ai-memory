@@ -38,6 +38,7 @@ mod project_authz;
 mod project_coordinates;
 pub mod query_signals;
 mod reader;
+mod relink;
 mod retrieval_tuning;
 mod scope;
 mod session_consolidation;
@@ -47,6 +48,7 @@ mod workstream;
 mod writer;
 
 pub use fts_query::{FtsStopwords, prepare_fts5_query};
+pub use relink::LinkExtractor;
 
 pub use api_credentials::{AuthenticatedApiUser, generate_api_key, preview_for as api_key_preview};
 pub use auto_improve::{
@@ -354,6 +356,9 @@ impl Store {
             );
         }
 
+        // After the startup backfills, so only the writer's own commands
+        // are logged for bare-link re-resolution (#2954).
+        relink::install_presence_log(&conn)?;
         let writer = WriterHandle::spawn(conn);
         let reader = ReaderPool::new(&db_path, READER_POOL_SOFT_CAP)?;
         Ok(Self {
@@ -1865,6 +1870,26 @@ mod tests {
             .auto_improve_telemetry_aggregate(ws, proj, 0, 1)
             .await
             .unwrap();
+        // The seven learning proposals tie, so the first path wins alphabetically.
+        assert_eq!(aggregate.top_targets.len(), 7);
+        assert_eq!(top_one.top_targets.len(), 1);
+        assert_eq!(top_one.top_targets[0].key, "notes/approved.md");
+        assert_eq!(
+            top_one.proposals_by_status.len(),
+            aggregate.proposals_by_status.len()
+        );
+
+        let top_zero = store
+            .reader
+            .auto_improve_telemetry_aggregate(ws, proj, 0, 0)
+            .await
+            .unwrap();
+        assert!(top_zero.top_targets.is_empty());
+        assert_eq!(
+            top_zero.proposals_by_kind.len(),
+            aggregate.proposals_by_kind.len()
+        );
+
         assert_eq!(top_one.rejections_by_reason.len(), 1);
         assert_eq!(
             top_one.eval_gate_rejections, 4,
@@ -12028,6 +12053,61 @@ mod tests {
         assert_eq!(derived.latest_pages_missing_embeddings, 1, "{derived:?}");
         let derived = store.reader.derived_index_status().await.unwrap();
         assert_eq!(derived.latest_pages_missing_embeddings, 0, "{derived:?}");
+    }
+
+    /// A vector on a superseded page version is history vector search never
+    /// reads. Each triple reports its latest-page rows apart from all stored
+    /// rows, so a health check can warn only about vectors a re-embed would
+    /// replace (#3019).
+    #[tokio::test]
+    async fn embedding_triples_count_latest_page_rows_apart() {
+        let tmp = TempDir::new().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        let ws = store
+            .writer
+            .get_or_create_workspace("default")
+            .await
+            .unwrap();
+        let proj = store
+            .writer
+            .get_or_create_project(ws, "s", None)
+            .await
+            .unwrap();
+        let db = rusqlite::Connection::open(tmp.path().join("db").join("memory.sqlite")).unwrap();
+        let embed_latest = |path: &str, provider: &str, model: &str| {
+            db.execute(
+                "INSERT INTO page_embeddings (page_id, vector, provider, model, dim, created_at) \
+                 SELECT id, ?2, ?3, ?4, 8, 0 FROM pages WHERE path = ?1 AND is_latest = 1",
+                rusqlite::params![path, crate::f32_vec_to_bytes(&[0.5f32; 8]), provider, model],
+            )
+            .unwrap();
+        };
+
+        // Version 1 embedded under the old model, then superseded by
+        // version 2, which carries the configured model's vector.
+        store
+            .writer
+            .upsert_page(sample_page(ws, proj, "notes/a.md", "v1"))
+            .await
+            .unwrap();
+        embed_latest("notes/a.md", "old", "old-model");
+        store
+            .writer
+            .upsert_page(sample_page(ws, proj, "notes/a.md", "v2"))
+            .await
+            .unwrap();
+        embed_latest("notes/a.md", "new", "new-model");
+
+        let derived = store.reader.derived_index_status().await.unwrap();
+        let by_model = |model: &str| {
+            derived
+                .embedding_triples
+                .iter()
+                .find(|t| t.model == model)
+                .map(|t| (t.count, t.latest_count))
+        };
+        assert_eq!(by_model("old-model"), Some((1, 0)), "{derived:?}");
+        assert_eq!(by_model("new-model"), Some((1, 1)), "{derived:?}");
     }
 
     /// Typed edges surface in the derived status by relation.

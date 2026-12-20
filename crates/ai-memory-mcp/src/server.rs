@@ -1103,6 +1103,21 @@ fn bounded_query_filter<'a>(
     )
 }
 
+/// A `path_prefix` is matched literally, as `memory_recent` matches it: a
+/// nonblank value keeps its spaces, so `"reports/weekly "` never also admits
+/// `reports/weekly-summary.md`. Only an all-blank value means no filter (#2876).
+fn literal_query_filter<'a>(
+    name: &str,
+    value: Option<&'a str>,
+    max_len: usize,
+) -> Result<Option<&'a str>, McpError> {
+    validate_query_filter(
+        name,
+        value.filter(|value| !value.trim().is_empty()),
+        max_len,
+    )
+}
+
 fn validate_query_filter<'a>(
     name: &str,
     value: Option<&'a str>,
@@ -1142,8 +1157,14 @@ fn retrieval_filters_json(
     };
     set("kind", args.kind.as_deref());
     set("tier", args.tier.as_deref());
-    set("path_prefix", args.path_prefix.as_deref());
     set("tag", args.tag.as_deref());
+    // Recorded as matched: literally, not trimmed (#2876).
+    if let Some(prefix) = args.path_prefix.as_deref().filter(|v| !v.trim().is_empty()) {
+        map.insert(
+            "path_prefix".to_string(),
+            serde_json::Value::String(prefix.to_string()),
+        );
+    }
     if include_expired {
         map.insert("include_expired".to_string(), serde_json::Value::Bool(true));
     }
@@ -1165,7 +1186,7 @@ fn query_page_filter(args: &QueryArgs) -> Result<ai_memory_store::PageFilter<'_>
         args.kind.as_deref(),
         ai_memory_core::page::MAX_PAGE_KIND_LEN,
     )?;
-    let path_prefix = bounded_query_filter(
+    let path_prefix = literal_query_filter(
         "path_prefix",
         args.path_prefix.as_deref(),
         MAX_QUERY_PATH_PREFIX_LEN,
@@ -5917,13 +5938,12 @@ impl AiMemoryServer {
             .map_err(|e| McpError::invalid_params(format!("invalid path: {e}"), None))?;
         path.ensure_portable()
             .map_err(|e| McpError::invalid_params(format!("invalid path: {e}"), None))?;
-        let path = self.place_slot_write(path, &parts).await?;
         let scope = args.scope.as_deref().map(str::trim);
         let profile_scope = scope == Some("profile");
         let path = if profile_scope {
             profile_page_path(path)?
         } else {
-            path
+            self.place_slot_write(path, &parts).await?
         };
         // `scope: "global"` writes `default/_global`, the single-user profile.
         ai_memory_core::page::ensure_profile_metadata_placement(
@@ -7127,11 +7147,18 @@ impl AiMemoryServer {
                         let frontmatter: serde_json::Value =
                             serde_json::from_str(&stored.frontmatter_json)
                                 .unwrap_or(serde_json::Value::Null);
-                        let title = frontmatter
-                            .get("title")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
-                            .or(Some(stored.title));
+                        let title = [
+                            frontmatter.get("title").and_then(|v| v.as_str()),
+                            Some(stored.title.as_str()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .map(str::trim)
+                        .find(|t| !t.is_empty())
+                        .map_or_else(
+                            || ai_memory_wiki::derive_title(&frontmatter, &stored.body, &page_path),
+                            str::to_string,
+                        );
                         let (sections, sections_truncated) =
                             crate::page_patch::section_hashes(&stored.body);
                         let total_chars = stored.body.chars().count();
@@ -7248,8 +7275,8 @@ impl AiMemoryServer {
                 Self::caller_from_parts(Some(&parts)),
             )
             .await?;
-        let owner_filter =
-            ai_memory_core::OwnerFilter::for_actor_context(&crate::actor::actor_from_parts(&parts));
+        let actor = crate::actor::actor_from_parts(&parts);
+        let owner_filter = ai_memory_core::OwnerFilter::for_actor_context(&actor);
 
         // Validate the cheap arguments before touching the store so a bad
         // call fails the same way whether or not the session exists.
@@ -7347,7 +7374,9 @@ impl AiMemoryServer {
                 // then (no other session worked inside the 30-day window)
                 // the latest completed one. The caller's own session is never the
                 // default; it knows its own work.
-                let caller = aps_actor.session_id.as_deref().map(SessionId::from_native);
+                let caller = Self::caller_hook_session_id(&parts)
+                    .as_deref()
+                    .map(SessionId::from_native);
                 let recent = self
                     .recent_sessions(
                         ws,
@@ -7356,16 +7385,27 @@ impl AiMemoryServer {
                         SESSION_OBSERVATIONS_DEFAULT_SCAN,
                     )
                     .await?;
-                let caller_cwd = recent
+                // A bare SessionStart records a cwd but is not recent work.
+                // Look up that row only when the cwd can affect the choice
+                // of checkout, under the same scope and owner filter as the scan.
+                let caller_cwd = match recent
                     .iter()
                     .find(|activity| Some(activity.session_id) == caller)
-                    .and_then(|activity| activity.cwd.as_deref());
+                {
+                    Some(activity) => activity.cwd.clone(),
+                    None if recent.len() > 1 => self
+                        .caller_session_in_scope(ws, proj, caller, &actor)
+                        .await?
+                        .and_then(|session| session.cwd),
+                    None => None,
+                };
                 let others = || {
                     recent
                         .iter()
                         .filter(|activity| Some(activity.session_id) != caller)
                 };
                 let newest = caller_cwd
+                    .as_deref()
                     .and_then(|cwd| others().find(|activity| activity.cwd.as_deref() == Some(cwd)))
                     .or_else(|| others().next());
                 let summary = match newest {
@@ -7374,12 +7414,15 @@ impl AiMemoryServer {
                         .session_summary_scoped(ws, proj, activity.session_id, owner_filter)
                         .await
                         .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+                    // A resumed caller can still have a recorded end. Read
+                    // one extra row so it cannot hide the previous session.
                     None => self
                         .reader
-                        .sessions_for_scope(ws, proj, owner_filter, false, 1, 0)
+                        .sessions_for_scope(ws, proj, owner_filter, false, 2, 0)
                         .await
                         .map_err(|e| McpError::internal_error(e.to_string(), None))?
-                        .pop(),
+                        .into_iter()
+                        .find(|session| Some(session.session_id) != caller),
                 };
                 match summary {
                     Some(summary) => summary,
@@ -19331,6 +19374,178 @@ mod tests {
         );
     }
 
+    /// #2889: the database fallback derives the title the way the disk read
+    /// does, so a blank frontmatter `title` (#599's page shape) reads back as
+    /// the body's H1, not `""`.
+    #[tokio::test]
+    async fn memory_read_page_db_fallback_derives_a_blank_title_from_the_heading() {
+        let (tmp, store, server, ws, proj) = setup_server().await;
+        let wiki = Wiki::new(tmp.path(), store.writer.clone()).unwrap();
+        store
+            .writer
+            .upsert_page(NewPage {
+                workspace_id: ws,
+                project_id: proj,
+                path: PagePath::new("notes/blank.md").unwrap(),
+                title: "Real Heading".into(),
+                body: "# Real Heading\n\nbody".into(),
+                tier: Tier::Semantic,
+                frontmatter_json: serde_json::json!({"title": ""}),
+                pinned: false,
+                links: Vec::new(),
+                author_id: None,
+                expires_at: None,
+                entities: Vec::new(),
+                evidence: Vec::new(),
+                trust_class: None,
+            })
+            .await
+            .unwrap();
+        wiki.write_page(WritePageRequest {
+            workspace_id: ws,
+            project_id: proj,
+            path: PagePath::new("notes/on-disk.md").unwrap(),
+            frontmatter: serde_json::json!({"title": ""}),
+            body: "# Real Heading\n\nbody".to_string(),
+            tier: Tier::Semantic,
+            pinned: false,
+            title: None,
+            admission_ctx: None,
+            author_id: None,
+            actor: ai_memory_core::ActorContext::anonymous(),
+            evidence: Vec::new(),
+            trust_class: None,
+        })
+        .await
+        .unwrap();
+
+        let server = server.with_wiki(wiki);
+        let mut reads = Vec::new();
+        for path in ["notes/blank.md", "notes/on-disk.md"] {
+            let result = server
+                .memory_read_page(
+                    Parameters(ReadPageArgs {
+                        query: None,
+                        path: Some(path.into()),
+                        project: None,
+                        project_id: None,
+                        workspace: None,
+                        scope: None,
+                        include_related: false,
+                        related_depth: None,
+                        max_chars: None,
+                    }),
+                    OptionalParts(test_parts_default()),
+                )
+                .await
+                .unwrap();
+            let text = result.content[0].as_text().unwrap().text.clone();
+            reads.push(serde_json::from_str::<serde_json::Value>(&text).unwrap());
+        }
+        let [fallback, disk] = &reads[..] else {
+            unreachable!()
+        };
+        assert_eq!(fallback["served_from"], "db-fallback", "{fallback}");
+        assert_eq!(fallback["title"], "Real Heading", "{fallback}");
+        // Control: the disk branch already answered this way (#599).
+        assert!(disk.get("served_from").is_none(), "{disk}");
+        assert_eq!(disk["title"], fallback["title"], "{disk}");
+    }
+
+    #[tokio::test]
+    async fn memory_read_page_db_fallback_derives_a_blank_title_like_the_disk_read() {
+        let (tmp, store, server, ws, proj) = setup_server().await;
+        let server = server.with_wiki(Wiki::new(tmp.path(), store.writer.clone()).unwrap());
+        let cases = [
+            (
+                "notes/blank.md",
+                "",
+                "Real Heading",
+                "# Real Heading\n\nbody",
+            ),
+            ("notes/spaces.md", "  ", "", "# From The Body\n\nbody"),
+            ("notes/stem-only.md", "", "", "no heading here"),
+            (
+                "notes/explicit.md",
+                "Explicit",
+                "Explicit",
+                "# Other\n\nbody",
+            ),
+        ];
+        for (path, fm_title, stored_title, body) in cases {
+            store
+                .writer
+                .upsert_page(NewPage {
+                    workspace_id: ws,
+                    project_id: proj,
+                    path: PagePath::new(path).unwrap(),
+                    title: stored_title.into(),
+                    body: body.into(),
+                    tier: Tier::Semantic,
+                    frontmatter_json: serde_json::json!({"title": fm_title}),
+                    pinned: false,
+                    links: Vec::new(),
+                    author_id: None,
+                    expires_at: None,
+                    entities: Vec::new(),
+                    evidence: Vec::new(),
+                    trust_class: None,
+                })
+                .await
+                .unwrap();
+        }
+        let no_frontmatter_title = "notes/stored-only.md";
+        store
+            .writer
+            .upsert_page(NewPage {
+                workspace_id: ws,
+                project_id: proj,
+                path: PagePath::new(no_frontmatter_title).unwrap(),
+                title: "Stored Title".into(),
+                body: "# Body Heading".into(),
+                tier: Tier::Semantic,
+                frontmatter_json: serde_json::json!({}),
+                pinned: false,
+                links: Vec::new(),
+                author_id: None,
+                expires_at: None,
+                entities: Vec::new(),
+                evidence: Vec::new(),
+                trust_class: None,
+            })
+            .await
+            .unwrap();
+
+        for (path, expected) in [
+            ("notes/blank.md", "Real Heading"),
+            ("notes/spaces.md", "From The Body"),
+            ("notes/stem-only.md", "stem-only"),
+            ("notes/explicit.md", "Explicit"),
+            (no_frontmatter_title, "Stored Title"),
+        ] {
+            let result = server
+                .memory_read_page(
+                    Parameters(ReadPageArgs {
+                        query: None,
+                        path: Some(path.into()),
+                        project: None,
+                        project_id: None,
+                        workspace: None,
+                        scope: None,
+                        include_related: false,
+                        related_depth: None,
+                        max_chars: None,
+                    }),
+                    OptionalParts(test_parts_default()),
+                )
+                .await
+                .unwrap();
+            let v = call_tool_json(result);
+            assert_eq!(v["served_from"], "db-fallback", "{path}: {v}");
+            assert_eq!(v["title"], expected, "{path}: {v}");
+        }
+    }
+
     /// A body under `max_chars` is returned whole, and `truncated`/
     /// `total_chars` still report the real (untruncated) size — the caller
     /// should not have to guess whether a short page was cut.
@@ -20546,6 +20761,162 @@ mod tests {
             page["session"]["session_id"],
             SessionId::from_native(caller).to_string()
         );
+    }
+
+    /// A session taking over a checkout can ask for its predecessor before
+    /// its first prompt has been captured. Only a visible caller session in
+    /// the resolved project can supply the cwd for that preference (#1512).
+    #[tokio::test]
+    async fn memory_read_session_observations_default_uses_only_a_visible_startup_cwd() {
+        let (_tmp, store, server, ws, proj) = setup_server().await;
+        let other = store
+            .writer
+            .get_or_create_project(ws, "other", None)
+            .await
+            .unwrap();
+        let start = now_us() - 3_600_000_000;
+        let local = SessionId::new();
+        let newer = SessionId::new();
+        seed_owned_session(&store, ws, proj, local, "/w/a", None, start, false).await;
+        seed_owned_session(
+            &store,
+            ws,
+            proj,
+            newer,
+            "/w/b",
+            None,
+            start + 60_000_000,
+            true,
+        )
+        .await;
+
+        for (caller, project_id, owner, expected) in [
+            ("taking-over", proj, "alice", local),
+            ("another-owner", proj, "bob", newer),
+            ("another-project", other, "alice", newer),
+        ] {
+            store
+                .writer
+                .begin_session(NewSession {
+                    occurred_at: None,
+                    id: SessionId::from_native(caller),
+                    workspace_id: ws,
+                    project_id,
+                    agent_kind: AgentKind::Codex,
+                    cwd: Some("/w/a".into()),
+                    actor_user: Some(ai_memory_core::IdentityKey::User(owner.into()).storage_key()),
+                    origin: None,
+                })
+                .await
+                .unwrap();
+            let page = default_session_read(&server, parts_with_caller(Some("alice"), caller))
+                .await
+                .unwrap();
+            assert_eq!(
+                page["session"]["session_id"],
+                expected.to_string(),
+                "{caller}: {page}"
+            );
+        }
+
+        // A static client's connection id does not identify its checkout.
+        let mut parts = parts_with_caller(Some("alice"), "taking-over");
+        let transport = parts.headers.remove("x-memory-actor-session-id").unwrap();
+        parts.headers.insert("mcp-session-id", transport);
+        let page = default_session_read(&server, parts).await.unwrap();
+        assert_eq!(page["session"]["session_id"], newer.to_string(), "{page}");
+    }
+
+    /// Invariant #16 for the startup-cwd preference: a caller session in a
+    /// same-named project of another workspace supplies no cwd, and two fresh
+    /// sessions in different checkouts of one project, reading at once, each
+    /// get their own checkout's predecessor. The preference is computed per
+    /// request from the caller's own row, never from shared state.
+    #[tokio::test]
+    async fn memory_read_session_observations_startup_cwd_is_per_caller_and_workspace_bound() {
+        let (_tmp, store, server, ws, proj) = setup_server().await;
+        let start = now_us() - 3_600_000_000;
+        let in_a = SessionId::new();
+        let in_b = SessionId::new();
+        seed_owned_session(&store, ws, proj, in_a, "/w/a", None, start, false).await;
+        seed_owned_session(
+            &store,
+            ws,
+            proj,
+            in_b,
+            "/w/b",
+            None,
+            start + 60_000_000,
+            false,
+        )
+        .await;
+        let elsewhere = store
+            .writer
+            .get_or_create_workspace("elsewhere")
+            .await
+            .unwrap();
+        let twin = store
+            .writer
+            .get_or_create_project(elsewhere, "scratch", None)
+            .await
+            .unwrap();
+        for (caller, workspace_id, project_id, cwd) in [
+            ("fresh-in-a", ws, proj, "/w/a"),
+            ("fresh-in-b", ws, proj, "/w/b"),
+            ("foreign-workspace", elsewhere, twin, "/w/a"),
+        ] {
+            store
+                .writer
+                .begin_session(NewSession {
+                    occurred_at: None,
+                    id: SessionId::from_native(caller),
+                    workspace_id,
+                    project_id,
+                    agent_kind: AgentKind::Codex,
+                    cwd: Some(cwd.into()),
+                    actor_user: None,
+                    origin: None,
+                })
+                .await
+                .unwrap();
+        }
+
+        let (a, b, foreign) = tokio::join!(
+            default_session_read(&server, parts_with_caller(None, "fresh-in-a")),
+            default_session_read(&server, parts_with_caller(None, "fresh-in-b")),
+            default_session_read(&server, parts_with_caller(None, "foreign-workspace")),
+        );
+        let (a, b, foreign) = (a.unwrap(), b.unwrap(), foreign.unwrap());
+        assert_eq!(a["session"]["session_id"], in_a.to_string(), "{a}");
+        assert_eq!(b["session"]["session_id"], in_b.to_string(), "{b}");
+        // The /w/a row in another workspace is not visible from
+        // default/scratch, so that caller gets the newest work instead.
+        assert_eq!(
+            foreign["session"]["session_id"],
+            in_b.to_string(),
+            "{foreign}"
+        );
+    }
+
+    #[tokio::test]
+    async fn memory_read_session_observations_default_skips_caller_in_completed_fallback() {
+        let (_tmp, store, server, ws, proj) = setup_server().await;
+        let caller = "resumed";
+        let id = SessionId::from_native(caller);
+        let start = now_us() - 3_600_000_000;
+        seed_owned_session(&store, ws, proj, id, "/w/a", None, start, true).await;
+        let err = default_session_read(&server, parts_with_caller(None, caller))
+            .await
+            .expect_err("the caller is the only completed session");
+        assert!(err.message.contains("no other session"));
+
+        let old = SessionId::new();
+        let outside_window = start - 40 * 86_400_000_000;
+        seed_owned_session(&store, ws, proj, old, "/w/a", None, outside_window, true).await;
+        let page = default_session_read(&server, parts_with_caller(None, caller))
+            .await
+            .unwrap();
+        assert_eq!(page["session"]["session_id"], old.to_string(), "{page}");
     }
 
     /// The default never reaches another operator's session or another
@@ -22380,6 +22751,67 @@ mod tests {
         );
     }
 
+    /// `memory_query` matches `path_prefix` literally, as `memory_recent`
+    /// does: the trailing space in `reports/weekly ` must not be trimmed away
+    /// to also admit `reports/weekly-summary.md`, and the retrieval history
+    /// records the prefix as matched. A blank prefix still means no filter
+    /// (#2876).
+    #[tokio::test]
+    async fn memory_query_path_prefix_keeps_a_trailing_space_like_recent() {
+        let (_tmp, store, server, ws, proj) = setup_server().await;
+        seed_recent_pages(
+            &store,
+            ws,
+            proj,
+            &["reports/weekly news.md", "reports/weekly-summary.md"],
+        )
+        .await;
+        let query_paths = |prefix: Option<&str>| {
+            let mut args = query_in("scratch", "recent body");
+            args.limit = Some(10);
+            args.path_prefix = prefix.map(str::to_owned);
+            let server = &server;
+            async move {
+                let result = server
+                    .memory_query(Parameters(args), OptionalParts(test_parts_default()))
+                    .await
+                    .unwrap();
+                let mut paths = recent_paths(&tool_json(&result), "hits");
+                paths.sort();
+                paths
+            }
+        };
+
+        let recent = recent_with_prefix(&server, 10, Some("reports/weekly "))
+            .await
+            .unwrap();
+        assert_eq!(
+            recent_paths(&recent, "hits"),
+            vec!["reports/weekly news.md"]
+        );
+        assert_eq!(
+            query_paths(Some("reports/weekly ")).await,
+            vec!["reports/weekly news.md"],
+            "query must keep the trailing space recent keeps"
+        );
+        assert_eq!(
+            query_paths(Some(" \t ")).await,
+            vec!["reports/weekly news.md", "reports/weekly-summary.md"],
+            "a blank prefix must read as omitted"
+        );
+
+        let mut args = query_in("scratch", "recent body");
+        args.path_prefix = Some("reports/weekly ".into());
+        args.tag = Some(" release ".into());
+        let filters: serde_json::Value =
+            serde_json::from_str(&retrieval_filters_json(&args, false, false).unwrap()).unwrap();
+        assert_eq!(filters["path_prefix"], "reports/weekly ");
+        assert_eq!(filters["tag"], "release", "tag handling is unchanged");
+        args.path_prefix = Some("   ".into());
+        args.tag = None;
+        assert_eq!(retrieval_filters_json(&args, false, false), None);
+    }
+
     /// A repository that opted into `[recall] default_global` lists recent
     /// pages across projects; the prefix narrows that listing too instead of
     /// being dropped on the global branch.
@@ -22493,6 +22925,88 @@ mod tests {
             expected_page_id: expected_page_id.map(str::to_owned),
             create_only,
         }
+    }
+
+    #[tokio::test]
+    async fn page_tools_never_overwrite_or_remove_the_scope_manifest() {
+        let (tmp, store, server, ws, proj) = setup_server().await;
+        let wiki = Wiki::new(tmp.path(), store.writer.clone())
+            .unwrap()
+            .with_store_reader(store.reader.clone());
+        let manifest = wiki.project_root(ws, proj).join("_meta.md");
+        let server = server.with_wiki(wiki);
+        let args = |path: &str, body: &str| WritePageArgs {
+            metadata: Default::default(),
+            path: path.into(),
+            body: body.into(),
+            title: None,
+            tier: None,
+            tags: vec![],
+            pinned: false,
+            project: None,
+            project_id: None,
+            workspace: None,
+            scope: None,
+            expires_at: None,
+            session_id: None,
+            expected_page_id: None,
+            create_only: false,
+        };
+
+        let control = server
+            .memory_write_page(
+                Parameters(args("notes/a.md", "# A\n\nordinary page")),
+                OptionalParts(test_parts_default()),
+            )
+            .await
+            .unwrap();
+        assert!(call_tool_json(control)["page_id"].is_string());
+        let before = std::fs::read_to_string(&manifest).unwrap();
+
+        let refused = server
+            .memory_write_page(
+                Parameters(args("_meta.md", "# not a manifest\n\nagent text")),
+                OptionalParts(test_parts_default()),
+            )
+            .await;
+        assert!(refused.is_err(), "writing _meta.md must be refused");
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+
+        let batch = server
+            .memory_write_pages_batch(
+                Parameters(BatchWritePagesArgs {
+                    workspace: "default".into(),
+                    project: None,
+                    project_id: Some(proj.to_string()),
+                    pages: vec![
+                        batch_entry("imported/a.md", "# A", true, None),
+                        batch_entry("_META.md", "# not a manifest", true, None),
+                    ],
+                }),
+                OptionalParts(test_parts_default()),
+            )
+            .await;
+        assert!(
+            batch.is_err(),
+            "a batch naming the manifest must be refused"
+        );
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+
+        // Deleting the manifest path is acknowledged and leaves the file.
+        server
+            .memory_delete_page(
+                Parameters(DeletePageArgs {
+                    scope: None,
+                    path: "_meta.md".into(),
+                    project: None,
+                    workspace: None,
+                    expected_page_id: None,
+                }),
+                OptionalParts(test_parts_default()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
     }
 
     #[tokio::test]
@@ -25778,6 +26292,141 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_profile_slot_entry_is_written_read_and_deleted_at_one_path() {
+        let tmp = TempDir::new().unwrap();
+        let (_store, server, joao, _maria) = global_gate_fixture(&tmp).await;
+        let server = server
+            .with_profile(profile_on(ai_memory_core::profile::ProfileShare::Auto))
+            .with_per_user_slots(true);
+        let as_joao = || {
+            let mut parts = parts_as_user(joao);
+            parts.extensions.insert(ai_memory_core::ActorContext {
+                user: Some("joao".into()),
+                ..ai_memory_core::ActorContext::default()
+            });
+            parts
+        };
+
+        let written = server
+            .memory_write_page(
+                Parameters(profile_entry("_slots/focus.md", Some("profile"))),
+                OptionalParts(as_joao()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(written_path(&written), "profile/_slots/focus.md");
+
+        let read = |server: AiMemoryServer| async move {
+            server
+                .memory_read_page(
+                    Parameters(ReadPageArgs {
+                        query: None,
+                        path: Some("_slots/focus.md".into()),
+                        project: None,
+                        project_id: None,
+                        workspace: None,
+                        scope: Some("profile".into()),
+                        include_related: false,
+                        related_depth: None,
+                        max_chars: None,
+                    }),
+                    OptionalParts(as_joao()),
+                )
+                .await
+        };
+        read(server.clone())
+            .await
+            .expect("the entry reads back at the path it was written to");
+
+        let deleted = server
+            .memory_delete_page(
+                Parameters(DeletePageArgs {
+                    scope: Some("profile".into()),
+                    path: "_slots/focus.md".into(),
+                    project: None,
+                    workspace: None,
+                    expected_page_id: None,
+                }),
+                OptionalParts(as_joao()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(call_tool_json(deleted)["deleted"], true);
+        read(server)
+            .await
+            .expect_err("the deleted entry no longer reads");
+    }
+
+    /// Upgrade path for #2948: an entry the old order left at
+    /// `profile/_slots/u-<me>/…` stays reachable by naming that path in
+    /// profile scope, so nothing written before the fix is stranded.
+    #[tokio::test]
+    async fn a_profile_slot_entry_left_under_the_old_namespaced_path_stays_reachable() {
+        let tmp = TempDir::new().unwrap();
+        let (_store, server, joao, _maria) = global_gate_fixture(&tmp).await;
+        let server = server
+            .with_profile(profile_on(ai_memory_core::profile::ProfileShare::Auto))
+            .with_per_user_slots(true);
+        let as_joao = || {
+            let mut parts = parts_as_user(joao);
+            parts.extensions.insert(ai_memory_core::ActorContext {
+                user: Some("joao".into()),
+                ..ai_memory_core::ActorContext::default()
+            });
+            parts
+        };
+        // The bytes the pre-fix write produced for `_slots/focus.md`.
+        let legacy = "_slots/u-joao/focus.md";
+        let written = server
+            .memory_write_page(
+                Parameters(profile_entry(legacy, Some("profile"))),
+                OptionalParts(as_joao()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(written_path(&written), "profile/_slots/u-joao/focus.md");
+
+        let read = |server: AiMemoryServer| async move {
+            server
+                .memory_read_page(
+                    Parameters(ReadPageArgs {
+                        query: None,
+                        path: Some(legacy.into()),
+                        project: None,
+                        project_id: None,
+                        workspace: None,
+                        scope: Some("profile".into()),
+                        include_related: false,
+                        related_depth: None,
+                        max_chars: None,
+                    }),
+                    OptionalParts(as_joao()),
+                )
+                .await
+        };
+        read(server.clone())
+            .await
+            .expect("the legacy entry reads at its namespaced path");
+        let deleted = server
+            .memory_delete_page(
+                Parameters(DeletePageArgs {
+                    scope: Some("profile".into()),
+                    path: legacy.into(),
+                    project: None,
+                    workspace: None,
+                    expected_page_id: None,
+                }),
+                OptionalParts(as_joao()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(call_tool_json(deleted)["deleted"], true);
+        read(server)
+            .await
+            .expect_err("the legacy entry is gone after the delete");
     }
 
     /// Squatting: before joao has a profile, maria names his private profile

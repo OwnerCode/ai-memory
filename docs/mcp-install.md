@@ -170,8 +170,8 @@ it after every turn) and `on_session_finalize` (the session end). Hermes gates
 user hooks behind its own acceptance prompt (`hooks_auto_accept`), so paste the
 block and let Hermes accept it. [install.md](install.md#hermes-agent-nous-research)
 has the event table, the `TERMINAL_CWD` routing, the per-profile marker for a
-multiplexing gateway's bots and the
-`finalize-session --agent hermes` step for idle gateway sessions.
+multiplexing gateway's bots and both ways to close idle gateway sessions
+(`finalize-session` or the server-wide idle sweep).
 
 `install-mcp --client hermes` (alias `hermes-agent`) prints an entry for the
 `mcp_servers:` map that runs `ai-memory mcp-bridge --no-session-id` over stdio
@@ -764,6 +764,12 @@ it to the same DSH version or `@next`.) Then reload or restart the profile.
 Without `--apply`, `install-hooks --agent dsh` prints the same `hooks.json` and
 patch fragment for a manual merge.
 
+If the binary runs only in a container, use `setup-agent --agent dsh` with
+`--to` set to the mounted hooks directory and `--host-prefix` set to its path
+on the host. Save the printed JSON as `<host-prefix>/dsh/hooks.json` and
+merge the printed Cordis patch. The commands use the staged scripts by
+default. A local `install-hooks` still uses the native binary by default.
+
 Two bridge constraints shape DSH capture:
 
 - The bridge delivers only seven Claude Code events (`SessionStart`,
@@ -776,6 +782,19 @@ Two bridge constraints shape DSH capture:
   pending handoff with `memory_handoff_list` then `memory_handoff_accept`, or
   ask the model to. DSH sessions are stored as `agent=dsh`, never as
   `claude-code`.
+
+DSH can run hook commands in its process sandbox under the deployment's
+default policy rather than the session's permission mode. Under the default
+`workspace-write` policy, a write outside the workspace, such as
+`<data-dir>/hook-spool`, is refused (seen with DSH 0.3.0-rc.2 on Windows).
+When the native hook cannot write its spool, it sends
+each event straight to the server once, within the hook's time budget,
+instead of dropping it (#2952). An event that this direct attempt cannot
+deliver (server down or saturated) is lost, because there is no spool to retry
+it from, and the hook prints `ai-memory hook warning: failed to spool
+lifecycle event; capture for this event was skipped` to stderr while still
+exiting 0. For durable capture, run the DSH deployment with a sandbox policy
+that lets hooks write the ai-memory data directory.
 
 ---
 
