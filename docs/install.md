@@ -3019,8 +3019,10 @@ also writes `$GROK_HOME/rules/ai-memory-handoff.md` so the first turn calls
 `memory_handoff_list`. Grok reaches MCP tools only through its `use_tool`
 meta-tool, so the rule hands the model the qualified catalog key
 `ai-memory__memory_handoff_list` instead of leaving it to `search_tool`. That
-call comes before any file read, and the rule corrects `workspace`/`project`
-from `./.ai-memory.toml` only when the list comes back empty or with a scope error. The
+call comes before any file read and omits `workspace`/`project`: the hook names
+the session. The rule reads the names from `./.ai-memory.toml` or
+`./.ai/.ai-memory.toml` only when `memory_status` shows that the server did not
+resolve the call from this session. The
 first `PostToolUse` prints
 `hookSpecificOutput.additionalContext` (pending handoff, plus an opted-in
 `[briefing]`). The model sees it after that tool result. A session with no

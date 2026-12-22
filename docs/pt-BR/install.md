@@ -2970,8 +2970,10 @@ também grava `$GROK_HOME/rules/ai-memory-handoff.md` para que o primeiro turno 
 `memory_handoff_list`. O Grok acessa ferramentas MCP apenas por meio de sua metaferramenta
 `use_tool`, de modo que a regra entrega ao modelo a chave de catálogo qualificada
 `ai-memory__memory_handoff_list` em vez de deixá-la para `search_tool`. Essa
-chamada ocorre antes de qualquer leitura de arquivo, e a regra corrige `workspace`/`project`
-a partir de `./.ai-memory.toml` somente quando a lista retornar vazia ou com erro de escopo. O
+chamada ocorre antes de qualquer leitura de arquivo e omite `workspace`/`project`: o hook
+identifica a sessão. A regra lê os nomes de `./.ai-memory.toml` ou `./.ai/.ai-memory.toml`
+somente quando `memory_status` mostra que o servidor não resolveu a chamada a partir desta
+sessão. O
 primeiro `PostToolUse` imprime
 `hookSpecificOutput.additionalContext` (handoff pendente, mais um
 `[briefing]` ativado). O modelo o vê após o resultado dessa ferramenta. Uma sessão sem
