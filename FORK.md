@@ -212,6 +212,27 @@ It works however the harness is opened, and after `/new`, `/clear` and
 upstream. **On every upstream merge:** re-check `call_tool`,
 `caller_hook_session_id` and the hook's reply paths.
 
+### `custom/grok-rule-scope`
+
+Text-only change to the first-turn rule Grok loads from
+`$GROK_HOME/rules/ai-memory-handoff.md` (`routing_skills/grok-handoff-rule.md`).
+`custom/hook-session-argument` had told every other text that Grok omits
+`workspace` and `project`; this rule still called it a static client and told it
+to try `default` and the folder name first, so most sessions opened by listing
+a guessed project instead of their own.
+
+- **Scope.** Grok omits both names on every call about the current project and
+  uses `session_id: "current"` after a compaction.
+- **Without the hook** (untrusted folder, hooks off) an unscoped read answers
+  from another project instead of failing. The rule checks
+  `memory_status` -> `scope.resolved_by` before acting on a handoff, and only
+  then reads the names from the marker, `.ai/.ai-memory.toml` included.
+- **Installing.** The profile refuses Grok in `install-hooks` and
+  `install-skills`, so a new binary does not update the installed copy: replace
+  that file by hand.
+
+**On every upstream merge:** re-read the rule; no fingerprint pins it.
+
 ### `custom/handoff-to-agent`
 
 The `handoffs.to_agent` column has existed since V02, but nothing wrote it and

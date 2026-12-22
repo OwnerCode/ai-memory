@@ -46,8 +46,11 @@ and `install-skills --scope global --agent grok` write
 `memory_handoff_list` (read-only; PostToolUse then claims the row). The rule
 spells out Grok's invocation — `use_tool` with the qualified catalog key
 `ai-memory__memory_handoff_list` — because Grok reaches MCP tools only through
-that meta-tool, and puts that call ahead of any file read, correcting
-`workspace`/`project` from `./.ai-memory.toml` only when the list is empty or a scope error.
+that meta-tool, and puts that call ahead of any file read. The call omits
+`workspace`/`project`, because the `pre-tool-use` hook names the session; the
+rule reads them from `./.ai-memory.toml` or `./.ai/.ai-memory.toml` only when
+`memory_status` shows that the server did not resolve the call from this
+session.
 Until that
 tool runs, or if the rule is absent and the session never calls a tool, call
 `memory_handoff_list` then `memory_handoff_accept` with the listed

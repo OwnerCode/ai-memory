@@ -337,8 +337,6 @@ mod tests {
         assert!(GROK_HANDOFF_RULE_CONTENT.ends_with('\n'));
         assert!(GROK_HANDOFF_RULE_CONTENT.contains("memory_handoff_list"));
         assert!(GROK_HANDOFF_RULE_CONTENT.contains("first tool"));
-        assert!(GROK_HANDOFF_RULE_CONTENT.contains("static MCP client"));
-        assert!(GROK_HANDOFF_RULE_CONTENT.contains("`workspace` and `project` together"));
         let list_at = GROK_HANDOFF_RULE_CONTENT
             .find("memory_handoff_list")
             .expect("list tool");
@@ -354,11 +352,42 @@ mod tests {
                 .contains("Do not call `memory_handoff_accept` as the first tool")
         );
         assert!(GROK_HANDOFF_RULE_CONTENT.contains("empty `handoffs` array"));
-        // A guessed project that does not exist answers with a scope error,
-        // not an empty list; the correction must fire on that too.
+        // A project the server cannot resolve answers with a scope error, not
+        // an empty list; the scope check must fire on that too.
         assert!(GROK_HANDOFF_RULE_CONTENT.contains("or a scope error"));
         // The baton PostToolUse claimed is authoritative over listed rows.
         assert!(GROK_HANDOFF_RULE_CONTENT.contains("it wins"));
+    }
+
+    /// The `pre-tool-use` hook names Grok's session, so the rule must agree
+    /// with the snippet and the skills: omit the scope, never guess it.
+    #[test]
+    fn grok_handoff_rule_omits_the_scope_and_never_guesses_it() {
+        for required in [
+            "without `workspace` or `project`",
+            "Never guess the names",
+            "`session_id: \"current\"`",
+            // An unscoped read never fails, so only `resolved_by` tells a
+            // right answer from one about another project.
+            "`scope.resolved_by` equal to `session`",
+            "`./.ai/.ai-memory.toml`",
+        ] {
+            assert!(
+                GROK_HANDOFF_RULE_CONTENT.contains(required),
+                "the Grok rule is missing scope guidance: {required}"
+            );
+        }
+        for contradictory in [
+            "static MCP client",
+            "`workspace` is `default`",
+            "basename of the current working directory",
+            "refuses `session_id: \"current\"`",
+        ] {
+            assert!(
+                !GROK_HANDOFF_RULE_CONTENT.contains(contradictory),
+                "the Grok rule contradicts the session-aware contract: {contradictory}"
+            );
+        }
     }
 
     #[test]

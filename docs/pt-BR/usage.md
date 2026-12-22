@@ -46,8 +46,10 @@ e `install-skills --scope global --agent grok` gravam
 `memory_handoff_list` (somente leitura; o PostToolUse então reivindica a linha). A regra
 descreve a invocação do Grok — `use_tool` com a chave de catálogo qualificada
 `ai-memory__memory_handoff_list` — porque o Grok acessa ferramentas MCP somente por meio
-dessa metaferramenta, e coloca essa chamada antes de qualquer leitura de arquivo, corrigindo
-`workspace`/`project` a partir de `./.ai-memory.toml` apenas quando a lista estiver vazia ou for um erro de escopo.
+dessa metaferramenta, e coloca essa chamada antes de qualquer leitura de arquivo. A chamada
+omite `workspace`/`project`, porque o hook `pre-tool-use` identifica a sessão; a regra os lê de
+`./.ai-memory.toml` ou `./.ai/.ai-memory.toml` apenas quando `memory_status` mostra que o
+servidor não resolveu a chamada a partir desta sessão.
 Até que essa
 ferramenta seja executada, ou se a regra estiver ausente e a sessão nunca chamar uma ferramenta, chame
 `memory_handoff_list` e depois `memory_handoff_accept` com o `handoff_id`
