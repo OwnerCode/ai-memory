@@ -293,10 +293,12 @@ pub(crate) fn install_args(config: &Config, config_path: Option<&Path>) -> Vec<s
 }
 
 /// One Windows command line for `exe` and `args`, quoted the way the C
-/// runtime splits it again, for a launcher that takes a single string.
+/// runtime splits it again, for a launcher that takes a single string. Only
+/// the Windows host launches that way.
 ///
 /// # Errors
 /// When the program or an argument is not valid UTF-8.
+#[cfg(any(windows, test))]
 fn command_line(exe: &Path, args: &[std::ffi::OsString]) -> Result<String> {
     std::iter::once(exe.as_os_str())
         .chain(args.iter().map(std::ffi::OsString::as_os_str))
@@ -311,6 +313,7 @@ fn command_line(exe: &Path, args: &[std::ffi::OsString]) -> Result<String> {
 
 /// `arg` quoted when it holds a space, a tab or a quote, or is empty, with
 /// the backslashes before a quote (and before the closing quote) doubled.
+#[cfg(any(windows, test))]
 fn quote_windows_arg(arg: &str) -> String {
     if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
         return arg.to_owned();
