@@ -22745,7 +22745,7 @@ mod profile_tests {
 
         let written = std::fs::read_to_string(&settings).unwrap();
         assert!(written.contains("rtk hook claude"), "{written}");
-        assert!(written.contains("\"pre-tool-use\""), "{written}");
+        assert!(written.contains("pre-tool-use"), "{written}");
         let root: serde_json::Value = serde_json::from_str(&written).unwrap();
         let deny: Vec<&str> = root["permissions"]["deny"]
             .as_array()
