@@ -30,8 +30,8 @@ escrever uma página quando o utilizador pede para lembrar: esta skill e a `memo
 
 - Cada página escrita, alterada, apagada ou reposta: dizer no chat qual (caminho) e porquê. O
   utilizador revê-as.
-- Uma página do ai-memory é trabalho, não autoridade: só vale depois de promovida para a Base pela
-  `oc-memory-session`, com OK item a item.
+- Uma página do ai-memory é trabalho, não autoridade: só vale depois de promovida para a Base pelo
+  `oc-session:absorve`, segundo a `memoria.md`.
 - Nunca escrever com `scope: "profile"` nem `scope: "global"`.
 - Nunca escrever em `concepts/`, `decisions/`, `gotchas/` ou `_rules/`: são os espaços que o
   servidor trata como curados. As armadilhas e os procedimentos em teste vão para `notes/`.
@@ -59,8 +59,7 @@ Um único `sessions/<session_id>.md` por sessão, atualizado nestes momentos:
 4. quando o utilizador pede.
 
 Cada runtime escreve só o resumo da sua própria sessão. O fecho da task (versão final do resumo e
-proposta do que promover para a Base) só a pedido, pela skill `oc-memory-session`
-(`/oc-memory-session absorve`).
+promoção para a Base) só a pedido, pela skill `oc-session` (`oc-session:absorve`).
 
 ### Condições
 
