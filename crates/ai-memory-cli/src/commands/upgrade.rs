@@ -27,6 +27,9 @@
 //! - atomic binary/dir replace (Unix rename-over; Windows rename-aside)
 //! - restart of a running Windows background host on the new binary
 //! - staged hook refresh
+//!
+//! What a skills profile adds (backup, skills, `--check`) is in
+//! [`super::upgrade_profile`].
 
 #[cfg(windows)]
 use std::ffi::OsStr;
@@ -43,7 +46,7 @@ use sha2::{Digest, Sha256};
 use tracing::info;
 
 use crate::cli::{AgentChoice, HookInstallScope, InstallHooksArgs, UpgradeArgs};
-use crate::commands::install_hooks;
+use crate::commands::{install_hooks, upgrade_profile};
 use crate::config::Config;
 use crate::install_layout::{HOOKS_DIR_NAME, shipped_binary_name};
 
@@ -71,6 +74,9 @@ type StagedAgentList = Vec<(String, AgentChoice)>;
 pub async fn run(config: &Config, config_path: Option<&Path>, args: UpgradeArgs) -> Result<()> {
     let i18n = &config.i18n;
     ensure_profile_release_source(config)?;
+    if args.check {
+        return check(config).await;
+    }
     let exe = resolve_current_exe()?;
     ensure_supported_install(&exe)?;
 
@@ -83,6 +89,14 @@ pub async fn run(config: &Config, config_path: Option<&Path>, args: UpgradeArgs)
     }
 
     let extract_root = download_and_extract_release(i18n, &fetcher, &base, &tag).await?;
+    let profiled = config.skills_profile.is_some();
+    if profiled && !args.no_backup {
+        // After the download, so a release that cannot be fetched costs no
+        // backup; before the swap, so a failed backup leaves the install alone.
+        let installed = super::capabilities::release().unwrap_or(env!("CARGO_PKG_VERSION"));
+        let local = !config.server_url_configured() || is_local_server_url(&config.server_url);
+        upgrade_profile::backup_before_swap(config, &exe, installed, local).await?;
+    }
     apply_extracted_release(i18n, extract_root.path(), &exe)?;
 
     // The running process still contains the old release's embedded templates.
@@ -100,6 +114,9 @@ pub async fn run(config: &Config, config_path: Option<&Path>, args: UpgradeArgs)
     restarted?;
     refresh_plugins(config, &super::user_service::SystemRunner);
     warn_remote_server(config);
+    if profiled {
+        upgrade_profile::prune_backups(config);
+    }
     println!(
         "{}",
         i18n.format(
@@ -108,6 +125,22 @@ pub async fn run(config: &Config, config_path: Option<&Path>, args: UpgradeArgs)
         )
     );
     info!(%tag, path = %exe.display(), "native upgrade complete");
+    Ok(())
+}
+
+/// Run `upgrade --check`.
+async fn check(config: &Config) -> Result<()> {
+    upgrade_profile::ensure_check_supported(config)?;
+    let fetcher = ReqwestFetcher::new()?;
+    let published = resolve_tag(&fetcher, &release_base_url(config), None).await?;
+    let base = env!("CARGO_PKG_VERSION");
+    let release = super::capabilities::release();
+    let up_to_date = is_current(&published, base, release);
+    let upstream = fetch_github_latest_tag(&fetcher).await;
+    println!(
+        "{}",
+        upgrade_profile::check_report(release, base, &published, up_to_date, upstream)
+    );
     Ok(())
 }
 
@@ -161,6 +194,7 @@ pub(crate) fn refresh_after_replace(config: &Config) -> Result<()> {
     let config = config.for_persistent_wiring();
     refresh_staged_hooks(&config)?;
     refresh_generated_integrations(&config);
+    upgrade_profile::refresh_profile_files(&config);
     Ok(())
 }
 

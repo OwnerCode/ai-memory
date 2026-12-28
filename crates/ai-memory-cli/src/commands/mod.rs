@@ -130,6 +130,7 @@ pub mod status;
 pub mod transcript_capture;
 pub mod uninstall;
 pub mod upgrade;
+mod upgrade_profile;
 pub mod user;
 pub mod user_service;
 pub mod workstream_search;
