@@ -355,6 +355,22 @@ merges stay clean). This fork publishes its own tags in parallel:
 Do not retag upstream `vX.Y.Z` on fork `main`. GitHub `origin` is
 `OwnerCode/ai-memory` (transferred from `NetoMouraJs/ai-memory`).
 
+### CI (`oc-ci`)
+
+Workflow [`.github/workflows/oc-ci.yml`](.github/workflows/oc-ci.yml) runs on
+every push to `main` and on demand for a branch
+(`gh workflow run oc-ci.yml --ref <branch>`): format and clippy on Windows and
+Linux, the whole test suite on both, the TypeScript SDK, `cargo-deny` and
+gitleaks over the full history. `oc-release` refuses a new tag whose commit has
+no green `oc-ci` run, so push `main`, wait for it, then push the tag.
+
+It replaces the upstream workflows that cannot pass here (macOS runners, the
+gitleaks license for organizations) without editing them.
+
+**On every upstream merge:** compare `oc-ci.yml` with what changed in `ci.yml`
+and `windows.yml`, and drop the `RUSTSEC-2026-0706` entry of `deny.toml` once
+`git2` is 0.22.
+
 ### CD (`oc-release`)
 
 Workflow [`.github/workflows/oc-release.yml`](.github/workflows/oc-release.yml)

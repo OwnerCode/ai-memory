@@ -43,6 +43,9 @@ jobs:
   validate:
     name: validate oc-v tag
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -65,6 +68,27 @@ jobs:
               ;;
           esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # A tag that already has a release is only being rebuilt or republished.
+      - name: Require a green oc-ci run on the tagged commit
+        if: ${{ inputs.pages_only != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
+            echo "$TAG already has a release"
+            exit 0
+          fi
+          sha=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          passed=$(gh run list --workflow oc-ci.yml --commit "$sha" --status success \
+            --json databaseId --jq length)
+          if [ "$passed" -eq 0 ]; then
+            echo "oc-ci has not passed on $sha: wait for it, then re-run this job" >&2
+            exit 1
+          fi
 
   windows:
     name: windows x86_64 zip

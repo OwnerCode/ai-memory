@@ -26,6 +26,12 @@ workflows:
     '.github/workflows/nix.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877'
+    '.github/workflows/oc-ci.yml':
+        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+        - 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
+        - 'embarkstudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa'
+        - 'swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266'
+        - 'taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457'
     '.github/workflows/oc-release.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b'
