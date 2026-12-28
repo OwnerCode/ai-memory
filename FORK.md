@@ -378,6 +378,12 @@ A Pages deploy replaces the whole site, so each one stages the newest ten
 `oc-v*` releases again, and `latest/tag` always names the highest version, also
 when an older tag is rebuilt.
 
+**Pinned actions:** every `uses:` names a full commit, like the upstream
+workflows, and `actions.lock` lists the same pins
+(`packaging::github_actions_are_pinned_to_full_commits`). To move one, edit the
+workflow and its lock entry by hand: `gh actions-lock` (0.5.1) rewrites the
+commits of every workflow as tags.
+
 **One-time:** repo Settings → Pages → Source = **GitHub Actions**.
 
 **Machine config** (`skills_profile = "ownercode"` already requires this):
