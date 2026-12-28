@@ -228,8 +228,8 @@ a guessed project instead of their own.
   `memory_status` -> `scope.resolved_by` before acting on a handoff, and only
   then reads the names from the marker, `.ai/.ai-memory.toml` included.
 - **Installing.** The profile refuses Grok in `install-hooks` and
-  `install-skills`, so a new binary does not update the installed copy: replace
-  that file by hand.
+  `install-skills`. `upgrade` updates a copy that is already installed
+  (`custom/upgrade-complete`); the first one is still copied by hand.
 
 **On every upstream merge:** re-read the rule; no fingerprint pins it.
 
@@ -323,6 +323,36 @@ three; drop each one once it is fixed there.
 
 systemd and launchd units still need a manual restart.
 
+### `custom/upgrade-complete`
+
+With a `skills_profile`, `ai-memory upgrade` leaves nothing to do by hand
+(module `crates/ai-memory-cli/src/commands/upgrade_profile.rs`). Without one it
+behaves as upstream.
+
+- **Backup first.** Once the release is downloaded and verified, the data
+  (`/admin/backup`) and the executable are copied to
+  `<data dir>-backups/<UTC time>-upgrade-from-<release>/`. If that fails, for
+  example because the server is stopped, nothing is replaced; `--no-backup`
+  skips it. A remote server's data is not copied.
+- **Three kept.** After a successful upgrade only the newest three backups that
+  `upgrade` made stay. It recognizes them by a marker file, so a directory made
+  by hand is never deleted.
+- **Skills and the Grok rule.** The replacement binary updates the profile's
+  skills in the Claude Code, Codex and `~/.agents` roots, and the Grok rule,
+  only where a managed copy is installed. Replaced copies go to
+  `<data_dir>/skill-backups/`.
+- **`upgrade --check`** prints the installed release, the fork's published one
+  and the newest upstream one, and installs nothing.
+- **Piped output.** The Windows host is started through WMI when the caller's
+  output is not a terminal. Before, the host inherited the pipe, and
+  `upgrade | findstr x` or an agent waited for as long as it ran.
+
+The upgrade that installs this version is run by the previous binary: it
+updates the skills and the rule, and makes no backup.
+
+**On every upstream merge:** re-read `upgrade::run` and
+`refresh_after_replace`, where the module is called.
+
 ### `custom/fork-release-tag`
 
 Every fork release keeps upstream's version number, so the binary now carries
@@ -351,6 +381,7 @@ merges stay clean). This fork publishes its own tags in parallel:
 | `oc-v1.2.0` | `v3.7.4` + Unreleased sync (same base) | The binary carries its release tag: `upgrade` installs only when the published tag differs and accepts `--version oc-v…`; `--version` and `capabilities` show the release and the base version. |
 | `oc-v1.3.0` | `v3.7.5` + its unreleased fixes (`7b2349d3d`) | Upstream sync: `ignore_paths` also judged from the directory a command ran in, cancelled MCP requests released by the bridge, backups that do not hold hook events, and no duplicate automatic handoffs. |
 | `oc-v1.3.1` | `v3.7.5` + its unreleased fixes (same base) | The Grok rule and the ownercode skills follow the current scope and `oc-session:absorve`; the CLI builds on Linux again; the release workflow runs only pinned actions. |
+| `oc-v1.4.0` | `v3.7.5` + its unreleased fixes (same base) | `upgrade` backs up first, keeps the newest three backups, refreshes the skills and the Grok rule, and has `--check`; `oc-ci` gates every release. |
 
 Do not retag upstream `vX.Y.Z` on fork `main`. GitHub `origin` is
 `OwnerCode/ai-memory` (transferred from `NetoMouraJs/ai-memory`).

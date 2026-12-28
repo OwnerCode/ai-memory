@@ -1595,6 +1595,14 @@ pub struct UpgradeArgs {
     /// matches the resolved release tag.
     #[arg(long)]
     pub force: bool,
+    /// Show the installed, published and upstream versions without
+    /// installing anything. Needs a `skills_profile`.
+    #[arg(long, conflicts_with_all = ["version", "force", "no_backup"])]
+    pub check: bool,
+    /// Under a `skills_profile`, skip the backup of the data and the
+    /// executable that otherwise has to succeed before anything is replaced.
+    #[arg(long)]
+    pub no_backup: bool,
 }
 
 /// Arguments for `reorg`.

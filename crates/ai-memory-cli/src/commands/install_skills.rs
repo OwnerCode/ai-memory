@@ -149,6 +149,40 @@ fn install_grok_rule_in(i18n: &ai_memory_core::i18n::Localizer, grok_home: &Path
     }
 }
 
+/// Fork: bring an installed Grok rule to this binary's text. An absent rule
+/// stays absent. The replaced copy goes to the skill backups, never next to
+/// the rule: Grok loads what lies in its rules directory.
+pub(super) fn refresh_grok_rule(config: &Config, grok_home: &Path) {
+    let path = grok_handoff_rule_destination(grok_home);
+    if !path.exists() {
+        return;
+    }
+    let backup = PrivateBackup {
+        dir: config
+            .data_dir
+            .join(SKILL_BACKUP_DIR)
+            .join(checkout_backup_stem(grok_home)),
+        stem: "ai-memory-handoff-rule".to_string(),
+    };
+    println!("→ refreshing the Grok rule");
+    match validate_rule_overwrite(&path, false).and_then(|()| {
+        apply_atomic_with_backup(&path, Some(&backup), |_| {
+            Ok(GROK_HANDOFF_RULE_CONTENT.to_string())
+        })
+    }) {
+        Ok(outcome) => println!(
+            "✓ {} {} ({})",
+            outcome.verb(),
+            path.display(),
+            match outcome {
+                ApplyOutcome::Updated => "previous copy kept in the skill backups",
+                other => outcome_detail(other),
+            }
+        ),
+        Err(error) => println!("    (skipped — {error:#})"),
+    }
+}
+
 fn grok_handoff_rule_destination(grok_home: &Path) -> PathBuf {
     grok_home
         .join(GROK_RULES_DIR)
@@ -1793,5 +1827,48 @@ mod profile_tests {
             OWNERCODE_CLAUDE_SKILLS.len()
         );
         assert!(!root.exists());
+    }
+
+    /// Fork: the upgrade updates a managed Grok rule, keeps the old copy out
+    /// of the directory Grok loads, and touches neither an absent rule nor
+    /// one the operator wrote.
+    #[test]
+    fn the_upgrade_refreshes_only_a_managed_grok_rule() {
+        let data_dir = tempfile::TempDir::new().unwrap();
+        let config = Config::load(None, Some(data_dir.path().to_path_buf())).unwrap();
+        let grok = tempfile::TempDir::new().unwrap();
+        let rule = grok_handoff_rule_destination(grok.path());
+
+        refresh_grok_rule(&config, grok.path());
+        assert!(!rule.exists());
+
+        fs::create_dir_all(rule.parent().unwrap()).unwrap();
+        fs::write(&rule, "my own rule").unwrap();
+        refresh_grok_rule(&config, grok.path());
+        assert_eq!(fs::read_to_string(&rule).unwrap(), "my own rule");
+
+        let old = format!("{GROK_HANDOFF_RULE_MARKER}\nold text");
+        fs::write(&rule, &old).unwrap();
+        refresh_grok_rule(&config, grok.path());
+        assert_eq!(
+            fs::read_to_string(&rule).unwrap(),
+            GROK_HANDOFF_RULE_CONTENT
+        );
+        let loaded: Vec<_> = fs::read_dir(rule.parent().unwrap()).unwrap().collect();
+        assert_eq!(
+            loaded.len(),
+            1,
+            "a copy next to the rule would be loaded too"
+        );
+        let backups = config
+            .data_dir
+            .join(SKILL_BACKUP_DIR)
+            .join(checkout_backup_stem(grok.path()));
+        let kept: Vec<_> = fs::read_dir(backups).unwrap().collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            fs::read_to_string(kept[0].as_ref().unwrap().path()).unwrap(),
+            old
+        );
     }
 }
