@@ -1150,6 +1150,7 @@ describe("wire names", () => {
         nextSteps: ["n"],
         filesTouched: ["f"],
         shared: true,
+        toAgent: "codex",
       }),
       memory.handoffs.list({ anyOwner: true, limit: 1 }),
       memory.handoffs.accept({ handoffId: "h", anyOwner: true }),

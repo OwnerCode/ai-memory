@@ -137,6 +137,7 @@ Methods: `handoffs.begin`
 | `next_steps` | `nextSteps` |
 | `files_touched` | `filesTouched` |
 | `shared` | `shared` |
+| `to_agent` | `toAgent` |
 
 ## `memory_handoff_list`
 

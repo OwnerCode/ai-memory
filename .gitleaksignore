@@ -68,3 +68,7 @@ e2553cf4dad8321e8d8d271ac1eeddbc0b99b979:crates/ai-memory-hooks/src/payload.rs:g
 # under another name. Never a credential.
 d764abb1cc646492e4a3159406c217373ad85596:crates/ai-memory-core/src/sanitize.rs:generic-api-key:1915
 a0e00d8cd971bb5089b69cd159a2ff3b68c698ea:crates/ai-memory-core/src/sanitize.rs:generic-api-key:1912
+# Merge commit of upstream release/3.1: the made-up tunnel token of a scrubber
+# test and the deliberately wrong bearer of the smoke test. Never credentials.
+11ca7c5b3b65e7fc216c7eae5a9aac67d38c11ea:crates/ai-memory-core/src/sanitize.rs:generic-api-key:551
+11ca7c5b3b65e7fc216c7eae5a9aac67d38c11ea:tests/e2e/handoff_smoke.sh:curl-auth-header:193

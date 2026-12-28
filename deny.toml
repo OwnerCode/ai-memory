@@ -27,6 +27,10 @@ ignore = [
     # vulnerability is demonstrated — this is a maintenance advisory only.
     # Revisit when the SDK/schema dependencies drop or replace chrono upstream.
     "RUSTSEC-2026-0543",
+    # RUSTSEC-2026-0706: `git2` 0.21 reads a null pointer in
+    # `DiffBinaryFile::data()` for a binary change without its raw data. No
+    # crate here calls it. Remove once the upstream sync brings git2 0.22.
+    "RUSTSEC-2026-0706",
 ]
 
 [licenses]
