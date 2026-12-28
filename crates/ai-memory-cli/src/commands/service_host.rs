@@ -477,7 +477,23 @@ mod windows {
     /// closes. WMI creates the process outside the caller's job, so it gets
     /// the supervisor there; only when that fails too does the supervisor
     /// start inside the job.
+    ///
+    /// A caller whose output is piped (an agent, `upgrade | findstr`) also
+    /// goes through WMI: a child inherits every inheritable handle, the pipe
+    /// among them, whatever its own output is set to, and the reader would
+    /// then wait for as long as the host runs.
     pub(super) fn spawn_detached(exe: &Path, args: &[OsString]) -> Result<()> {
+        use std::io::IsTerminal as _;
+        let piped = !(std::io::stdout().is_terminal() && std::io::stderr().is_terminal());
+        if piped {
+            match spawn_through_wmi(exe, args) {
+                Ok(()) => return Ok(()),
+                Err(error) => tracing::warn!(
+                    error = %format!("{error:#}"),
+                    "service-host: WMI could not start the host; it keeps the caller's output open"
+                ),
+            }
+        }
         let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
         match command(exe, args, flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
             Ok(_) => Ok(()),
