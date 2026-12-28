@@ -381,6 +381,7 @@ merges stay clean). This fork publishes its own tags in parallel:
 | `oc-v1.2.0` | `v3.7.4` + Unreleased sync (same base) | The binary carries its release tag: `upgrade` installs only when the published tag differs and accepts `--version oc-v…`; `--version` and `capabilities` show the release and the base version. |
 | `oc-v1.3.0` | `v3.7.5` + its unreleased fixes (`7b2349d3d`) | Upstream sync: `ignore_paths` also judged from the directory a command ran in, cancelled MCP requests released by the bridge, backups that do not hold hook events, and no duplicate automatic handoffs. |
 | `oc-v1.3.1` | `v3.7.5` + its unreleased fixes (same base) | The Grok rule and the ownercode skills follow the current scope and `oc-session:absorve`; the CLI builds on Linux again; the release workflow runs only pinned actions. |
+| `oc-v1.4.0` | `v3.7.5` + its unreleased fixes (same base) | `upgrade` backs up first, keeps the newest three backups, refreshes the skills and the Grok rule, and has `--check`; `oc-ci` gates every release. |
 
 Do not retag upstream `vX.Y.Z` on fork `main`. GitHub `origin` is
 `OwnerCode/ai-memory` (transferred from `NetoMouraJs/ai-memory`).
